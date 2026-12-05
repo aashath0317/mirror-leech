@@ -25,129 +25,62 @@
   </form>
 </div>
 
-<div id="app" hidden>
-  <header class="top">
-    <div class="brand"><img src="icon.svg" alt="" width="24" height="24"> Drive Stream</div>
-    <div class="top-actions">
-      <span id="who" class="who"></span>
-      <button id="dests-btn" class="ghost" type="button">Destinations</button>
-      <button id="users-btn" class="ghost" type="button" hidden>Users</button>
-      <button id="settings-btn" class="ghost" type="button" hidden>Settings</button>
-      <button id="account-btn" class="ghost" type="button">Password</button>
-      <button id="logout" class="ghost" type="button">Sign out</button>
+<div id="app" class="shell" hidden>
+  <aside id="side" class="side" aria-label="Main menu">
+    <a class="brand" href="#dashboard"><img src="icon.svg" alt="" width="26" height="26"> Drive Stream</a>
+    <nav class="nav">
+      <a href="#dashboard" data-view="dashboard"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13h6V4H4zM14 20h6v-9h-6zM14 4v4h6V4zM4 20h6v-4H4z"/></svg><span>Dashboard</span></a>
+      <a href="#new" data-view="new"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>New transfer</span></a>
+      <a href="#transfers" data-view="transfers"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16M7 20l-3-3M7 20l3-3M17 20V4M17 4l-3 3M17 4l3 3"/></svg><span>Transfers</span><span id="nav-active" class="badge" hidden></span></a>
+      <a href="#destinations" data-view="destinations"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18a5 5 0 0 1-.6-9.96A6 6 0 0 1 18 7a4.5 4.5 0 0 1 .5 9H7z"/></svg><span>Destinations</span></a>
+      <div class="nav-sep admin-only">Admin</div>
+      <a href="#users" data-view="users" class="admin-only"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6.5 6.5 0 0 1 3.5 6"/></svg><span>Users</span></a>
+      <a href="#settings" data-view="settings" class="admin-only"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span>Settings</span></a>
+    </nav>
+    <div class="side-foot">
+      <a href="#account" data-view="account" class="me">
+        <span class="avatar" id="avatar" aria-hidden="true"></span>
+        <span class="me-text"><span id="who" class="who"></span><span class="muted small-text">Account &amp; password</span></span>
+      </a>
+      <button id="logout" class="ghost small" type="button">Sign out</button>
     </div>
-  </header>
+  </aside>
+  <div id="scrim" class="scrim" hidden></div>
 
-  <main>
-    <section class="card" id="account-card" hidden>
-      <div class="sec-head">
-        <h2>Change your password</h2>
-        <button class="ghost small" type="button" data-close="account-card">Close</button>
-      </div>
-      <form id="pw-form" class="grid-form">
-        <input type="text" autocomplete="username" id="pw-user" hidden>
-        <label>Current password <input id="pw-cur" type="password" autocomplete="current-password" required></label>
-        <label>New password <input id="pw-new" type="password" autocomplete="new-password" minlength="8" required></label>
-        <label>Repeat new password <input id="pw-new2" type="password" autocomplete="new-password" minlength="8" required></label>
-        <div class="row"><button class="primary" type="submit">Change password</button>
-          <span class="muted small-text">Other browsers signed in as you are signed out.</span></div>
-      </form>
-      <p id="pw-error" class="error" hidden></p>
-      <p id="pw-ok" class="okmsg" hidden></p>
-    </section>
+  <div class="main">
+    <header class="topbar">
+      <button id="menu-btn" class="icon-btn" type="button" aria-label="Open menu" aria-controls="side" aria-expanded="false">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      </button>
+      <h1 id="view-title">Dashboard</h1>
+      <span class="spacer"></span>
+      <a href="#new" class="button primary small" id="top-new"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>New transfer</span></a>
+    </header>
 
-    <section class="card" id="users-card" hidden>
-      <div class="sec-head">
-        <h2>Users</h2>
-        <button class="ghost small" type="button" data-close="users-card">Close</button>
-      </div>
-      <p class="muted small-text">Admins manage users and see every transfer. Users see only their own transfers.
-        A user with a folder can only upload inside that Google Drive folder.</p>
-      <div id="users-list" class="users"></div>
-      <h3 class="sub">Add a user</h3>
-      <form id="user-form" class="grid-form two">
-        <label>Username <input id="nu-name" autocomplete="off" autocapitalize="none" spellcheck="false" required
-          pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{1,31}" title="2-32 characters: letters, numbers, dot, dash, underscore"></label>
-        <label>Password <input id="nu-pw" type="password" autocomplete="new-password" minlength="8" required></label>
-        <label>Role
-          <select id="nu-role"><option value="user">User</option><option value="admin">Admin</option></select></label>
-        <label>Drive folder <input id="nu-folder" spellcheck="false" autocomplete="off" placeholder="Empty = whole Drive"></label>
-        <div class="row"><button class="primary" type="submit">Add user</button></div>
-      </form>
-      <p id="users-error" class="error" hidden></p>
-    </section>
-
-    <section class="card" id="dests-card" hidden>
-      <div class="sec-head">
-        <h2>Your destinations</h2>
-        <button class="ghost small" type="button" data-close="dests-card">Close</button>
-      </div>
-      <p class="muted small-text">Besides the server's Google Drive, transfers can go to your own accounts.
-        Only you can see and use the destinations you add.</p>
-      <p id="dests-ok" class="okmsg" hidden></p>
-      <div id="dests-list" class="users"></div>
-      <h3 class="sub">Add a destination</h3>
-      <div class="row wrap">
-        <select id="nd-type">
-          <option value="gdrive">Google Drive (sign in with Google)</option>
-          <option value="gofile">GoFile</option>
-          <option value="pixeldrain">Pixeldrain</option>
-          <option value="buzzheavier">BuzzHeavier</option>
-          <option value="mega">Mega</option>
-          <option value="telegram">Telegram</option>
-          <option value="archive">Internet Archive</option>
-        </select>
-      </div>
-      <p id="nd-help" class="muted small-text"></p>
-      <form id="dest-form" class="grid-form two">
-        <label data-for="gofile pixeldrain buzzheavier"><span id="nd-key-label">Key</span>
-          <input id="nd-key" autocomplete="off" spellcheck="false"></label>
-        <label data-for="mega">Mega email <input id="nd-email" type="email" autocomplete="off"></label>
-        <label data-for="mega">Mega password <input id="nd-pass" type="password" autocomplete="new-password"></label>
-        <label data-for="archive">Access key <input id="nd-access" autocomplete="off" spellcheck="false"></label>
-        <label data-for="archive">Secret key <input id="nd-secret" type="password" autocomplete="off"></label>
-        <label data-for="telegram">Chat <input id="nd-chat" autocomplete="off" spellcheck="false"
-          placeholder="@mychannel or -1001234567890"></label>
-        <label data-for="gofile pixeldrain buzzheavier mega archive telegram">Name (optional)
-          <input id="nd-label" autocomplete="off" maxlength="80"></label>
-        <div class="row"><button class="primary" type="submit" id="nd-submit">Add</button></div>
-      </form>
-      <p id="dests-error" class="error" hidden></p>
-    </section>
-
-    <section class="card" id="settings-card" hidden>
-      <div class="sec-head">
-        <h2>Settings</h2>
-        <button class="ghost small" type="button" data-close="settings-card">Close</button>
-      </div>
-      <form id="settings-form" class="grid-form">
-        <h3 class="sub">Google sign-in (lets users connect their own Google Drive)</h3>
-        <ol class="steps muted small-text">
-          <li>In <b>Google Cloud Console → APIs &amp; Services → Credentials</b>, create an
-            <b>OAuth client ID</b> of type <b>Web application</b>.</li>
-          <li>Under <b>Authorized redirect URIs</b> add exactly: <code id="redirect-uri"></code></li>
-          <li>On the <b>OAuth consent screen</b> (Audience), press <b>Publish app</b>, so anyone can connect and
-            the connection doesn't expire after 7 days. The app only asks for the <i>drive.file</i> permission
-            (files it creates), so Google doesn't need to review it.</li>
-          <li>Make sure the <b>Google Drive API</b> is enabled, then paste the client ID and secret here.</li>
-        </ol>
-        <label>Client ID <input id="s-gid" autocomplete="off" spellcheck="false"></label>
-        <label>Client secret <input id="s-gsecret" type="password" autocomplete="off" placeholder="unchanged"></label>
-        <h3 class="sub">Telegram bot (posts files to users' chats and channels)</h3>
-        <p class="muted small-text">API ID and hash come from my.telegram.org; the bot token from @BotFather.
-          Files over 2 GB are posted in 2 GB parts.</p>
-        <div class="grid-form two">
-          <label>API ID <input id="s-tid" autocomplete="off" inputmode="numeric"></label>
-          <label>API hash <input id="s-thash" type="password" autocomplete="off" placeholder="unchanged"></label>
-          <label>Bot token <input id="s-ttoken" type="password" autocomplete="off" placeholder="unchanged"></label>
+    <main class="content">
+      <section class="view" data-view="dashboard">
+        <div class="tiles">
+        <div class="tile"><span class="tile-label">Active now</span><b class="tile-value" id="st-active">0</b><span class="tile-sub" id="st-speed"></span></div>
+        <div class="tile"><span class="tile-label">Completed</span><b class="tile-value" id="st-done">0</b></div>
+        <div class="tile"><span class="tile-label">Need attention</span><b class="tile-value" id="st-failed">0</b></div>
+        <div class="tile"><span class="tile-label">Uploaded</span><b class="tile-value" id="st-bytes">0</b><span class="tile-sub" id="st-bytes-sub"></span></div>
         </div>
-        <div class="row"><button class="primary" type="submit">Save settings</button></div>
-      </form>
-      <p id="settings-error" class="error" hidden></p>
-      <p id="settings-ok" class="okmsg" hidden></p>
-    </section>
+        <section class="card quick">
+          <h2>Start a transfer</h2>
+          <form id="quick-form" class="quick-row">
+            <input id="quick-link" spellcheck="false" autocomplete="off"
+              placeholder="Paste a magnet, direct, hoster, video, Google Drive or Mega link">
+            <button class="primary" type="submit">Continue</button>
+          </form>
+          <p class="muted small-text">Or <a href="#new">open New transfer</a> to upload a .torrent file or choose how the link is read.</p>
+        </section>
+        <div class="sec-head"><h2>Recent transfers</h2><a href="#transfers" class="small-link">View all →</a></div>
+        <div id="recent" class="job-list"></div>
+        <p id="no-recent" class="empty muted">Nothing yet. Paste a link above to start.</p>
+      </section>
 
-    <section class="card" id="add-card">
+      <section class="view" data-view="new" hidden>
+        <section class="card" id="add-card">
       <h2>Add a download</h2>
       <form id="add-form">
         <textarea id="link" rows="3" spellcheck="false"
@@ -180,7 +113,7 @@
       <p id="add-error" class="error" hidden></p>
     </section>
 
-    <section class="card" id="pick-card" hidden>
+        <section class="card" id="pick-card" hidden>
       <div class="pick-head">
         <div class="pick-title">
           <h2 id="t-name"></h2>
@@ -224,17 +157,142 @@
       <p id="pick-error" class="error" hidden></p>
     </section>
 
-    <section id="jobs-sec">
+        <p class="footnote muted">
+      Torrents, direct links, hosters, Mega and rclone sources stream straight to Drive without being stored
+      on the server; torrent pieces are checked against the torrent's hashes, Mega files against Mega's MAC,
+      and every finished file's MD5 is checked on Drive. Google Drive links are copied by Google itself.
+      Google allows about 750 GB of uploads per account per day.
+    </p>
+      </section>
+
+      <section class="view" data-view="transfers" hidden>
+        <div class="toolbar">
+          <div class="tabs" role="tablist" id="job-tabs">
+            <button type="button" role="tab" data-filter="all" class="active">All <span class="count" id="c-all"></span></button>
+            <button type="button" role="tab" data-filter="active">Active <span class="count" id="c-active"></span></button>
+            <button type="button" role="tab" data-filter="done">Done <span class="count" id="c-done"></span></button>
+            <button type="button" role="tab" data-filter="problem">Failed <span class="count" id="c-problem"></span></button>
+          </div>
+          <span class="spacer"></span>
+          <button id="clear" class="ghost small" type="button" hidden>Clear finished</button>
+        </div>
+        <div id="jobs" class="job-list"></div>
+        <p id="no-jobs" class="empty muted">No transfers here.</p>
+      </section>
+
+      <section class="view" data-view="destinations" hidden>
+        <section class="card" id="dests-card">
       <div class="sec-head">
-        <h2>Transfers</h2>
-        <button id="clear" class="ghost" type="button" hidden>Clear finished</button>
+        <h2>Your destinations</h2>
       </div>
-      <div id="jobs"></div>
-      <p id="no-jobs" class="empty muted">No transfers yet.</p>
+      <p class="muted small-text">Besides the server's Google Drive, transfers can go to your own accounts.
+        Only you can see and use the destinations you add.</p>
+      <p id="dests-ok" class="okmsg" hidden></p>
+      <div id="dests-list" class="users"></div>
+      <h3 class="sub">Add a destination</h3>
+      <div class="row wrap">
+        <select id="nd-type">
+          <option value="gdrive">Google Drive (sign in with Google)</option>
+          <option value="gofile">GoFile</option>
+          <option value="pixeldrain">Pixeldrain</option>
+          <option value="buzzheavier">BuzzHeavier</option>
+          <option value="mega">Mega</option>
+          <option value="telegram">Telegram</option>
+          <option value="archive">Internet Archive</option>
+        </select>
+      </div>
+      <p id="nd-help" class="muted small-text"></p>
+      <form id="dest-form" class="grid-form two">
+        <label data-for="gofile pixeldrain buzzheavier"><span id="nd-key-label">Key</span>
+          <input id="nd-key" autocomplete="off" spellcheck="false"></label>
+        <label data-for="mega">Mega email <input id="nd-email" type="email" autocomplete="off"></label>
+        <label data-for="mega">Mega password <input id="nd-pass" type="password" autocomplete="new-password"></label>
+        <label data-for="archive">Access key <input id="nd-access" autocomplete="off" spellcheck="false"></label>
+        <label data-for="archive">Secret key <input id="nd-secret" type="password" autocomplete="off"></label>
+        <label data-for="telegram">Chat <input id="nd-chat" autocomplete="off" spellcheck="false"
+          placeholder="@mychannel or -1001234567890"></label>
+        <label data-for="gofile pixeldrain buzzheavier mega archive telegram">Name (optional)
+          <input id="nd-label" autocomplete="off" maxlength="80"></label>
+        <div class="row"><button class="primary" type="submit" id="nd-submit">Add</button></div>
+      </form>
+      <p id="dests-error" class="error" hidden></p>
+    </section>
+      </section>
+
+      <section class="view" data-view="account" hidden>
+        <section class="card" id="account-card">
+      <div class="sec-head">
+        <h2>Change your password</h2>
+      </div>
+      <form id="pw-form" class="grid-form">
+        <input type="text" autocomplete="username" id="pw-user" hidden>
+        <label>Current password <input id="pw-cur" type="password" autocomplete="current-password" required></label>
+        <label>New password <input id="pw-new" type="password" autocomplete="new-password" minlength="8" required></label>
+        <label>Repeat new password <input id="pw-new2" type="password" autocomplete="new-password" minlength="8" required></label>
+        <div class="row"><button class="primary" type="submit">Change password</button>
+          <span class="muted small-text">Other browsers signed in as you are signed out.</span></div>
+      </form>
+      <p id="pw-error" class="error" hidden></p>
+      <p id="pw-ok" class="okmsg" hidden></p>
+    </section>
+      </section>
+
+      <section class="view" data-view="users" hidden>
+        <section class="card" id="users-card">
+      <div class="sec-head">
+        <h2>Users</h2>
+      </div>
+      <p class="muted small-text">Admins manage users and see every transfer. Users see only their own transfers.
+        A user with a folder can only upload inside that Google Drive folder.</p>
+      <div id="users-list" class="users"></div>
+      <h3 class="sub">Add a user</h3>
+      <form id="user-form" class="grid-form two">
+        <label>Username <input id="nu-name" autocomplete="off" autocapitalize="none" spellcheck="false" required
+          pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{1,31}" title="2-32 characters: letters, numbers, dot, dash, underscore"></label>
+        <label>Password <input id="nu-pw" type="password" autocomplete="new-password" minlength="8" required></label>
+        <label>Role
+          <select id="nu-role"><option value="user">User</option><option value="admin">Admin</option></select></label>
+        <label>Drive folder <input id="nu-folder" spellcheck="false" autocomplete="off" placeholder="Empty = whole Drive"></label>
+        <div class="row"><button class="primary" type="submit">Add user</button></div>
+      </form>
+      <p id="users-error" class="error" hidden></p>
+    </section>
+      </section>
+
+      <section class="view" data-view="settings" hidden>
+        <section class="card" id="settings-card">
+      <div class="sec-head">
+        <h2>Settings</h2>
+      </div>
+      <form id="settings-form" class="grid-form">
+        <h3 class="sub">Google sign-in (lets users connect their own Google Drive)</h3>
+        <ol class="steps muted small-text">
+          <li>In <b>Google Cloud Console → APIs &amp; Services → Credentials</b>, create an
+            <b>OAuth client ID</b> of type <b>Web application</b>.</li>
+          <li>Under <b>Authorized redirect URIs</b> add exactly: <code id="redirect-uri"></code></li>
+          <li>On the <b>OAuth consent screen</b> (Audience), press <b>Publish app</b>, so anyone can connect and
+            the connection doesn't expire after 7 days. The app only asks for the <i>drive.file</i> permission
+            (files it creates), so Google doesn't need to review it.</li>
+          <li>Make sure the <b>Google Drive API</b> is enabled, then paste the client ID and secret here.</li>
+        </ol>
+        <label>Client ID <input id="s-gid" autocomplete="off" spellcheck="false"></label>
+        <label>Client secret <input id="s-gsecret" type="password" autocomplete="off" placeholder="unchanged"></label>
+        <h3 class="sub">Telegram bot (posts files to users' chats and channels)</h3>
+        <p class="muted small-text">API ID and hash come from my.telegram.org; the bot token from @BotFather.
+          Files over 2 GB are posted in 2 GB parts.</p>
+        <div class="grid-form two">
+          <label>API ID <input id="s-tid" autocomplete="off" inputmode="numeric"></label>
+          <label>API hash <input id="s-thash" type="password" autocomplete="off" placeholder="unchanged"></label>
+          <label>Bot token <input id="s-ttoken" type="password" autocomplete="off" placeholder="unchanged"></label>
+        </div>
+        <div class="row"><button class="primary" type="submit">Save settings</button></div>
+      </form>
+      <p id="settings-error" class="error" hidden></p>
+      <p id="settings-ok" class="okmsg" hidden></p>
     </section>
 
-    <details class="card settings" id="cookies-card" hidden>
-      <summary>YouTube cookies</summary>
+        <section class="card" id="cookies-card">
+      <h2>YouTube cookies</h2>
       <p class="muted">If YouTube says "Sign in to confirm you're not a bot", export a cookies.txt file from a
         browser where you're signed in to YouTube (with an extension such as "Get cookies.txt LOCALLY") and upload it here.
         It's stored on the server, readable only by this app.</p>
@@ -245,15 +303,10 @@
         <button id="cookies-clear" class="ghost small" type="button" hidden>Remove cookies</button>
       </div>
       <p id="cookies-error" class="error" hidden></p>
-    </details>
-
-    <p class="footnote muted">
-      Torrents, direct links, hosters, Mega and rclone sources stream straight to Drive without being stored
-      on the server; torrent pieces are checked against the torrent's hashes, Mega files against Mega's MAC,
-      and every finished file's MD5 is checked on Drive. Google Drive links are copied by Google itself.
-      Google allows about 750 GB of uploads per account per day.
-    </p>
-  </main>
+    </section>
+      </section>
+    </main>
+  </div>
 </div>
 
 </body>

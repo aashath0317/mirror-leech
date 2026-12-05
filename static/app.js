@@ -12,6 +12,8 @@ const state = {
   timer: null,
   me: null,            // {user, role, folder, default_dest}
   dests: [],           // this user's own destinations
+  jobs: [],            // last poll's transfers
+  filter: "all",       // transfers tab
 };
 
 // ------------------------------------------------------------------ helpers
@@ -95,10 +97,11 @@ async function signedIn() {
   $("login").hidden = true;
   $("app").hidden = false;
   $("who").replaceChildren(me.user, isAdmin() ? el("span", { class: "role", text: "admin" }) : "");
+  $("avatar").textContent = me.user.slice(0, 1).toUpperCase();
   $("pw-user").value = me.user;
-  $("users-btn").hidden = $("settings-btn").hidden = $("cookies-card").hidden = !isAdmin();
-  for (const id of ["users-card", "account-card", "dests-card", "settings-card"]) $(id).hidden = true;
+  for (const n of document.querySelectorAll(".admin-only")) n.hidden = !isAdmin();
   loadDests();
+  route();
   oauthReturn();
   if (!$("dest").value) $("dest").value = me.default_dest || "";
   loadCapabilities();
@@ -241,6 +244,7 @@ function openPicker(m) {
   fillTargets();
   $("pick-card").hidden = false;
   renderFiles();
+  go("new");
   $("pick-card").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
@@ -307,8 +311,9 @@ $("start").addEventListener("click", async () => {
       quality: m.qualities ? $("quality").value : undefined });
     state.meta = null;
     $("pick-card").hidden = true;
+    setFilter("active");
+    go("transfers");
     poll();
-    $("jobs-sec").scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (err) {
     show($("pick-error"), err.message);
     $("start").disabled = false;
@@ -458,6 +463,59 @@ async function jobAction(action, id) {
   poll();
 }
 
+// jobs grouped for the tabs and the dashboard
+const GROUP = { queued: "active", running: "active", done: "done", failed: "problem", partial: "problem",
+  interrupted: "problem", cancelled: "other" };
+
+function renderTransfers() {
+  const jobs = state.jobs;
+  const counts = { all: jobs.length, active: 0, done: 0, problem: 0 };
+  for (const j of jobs) if (counts[GROUP[j.status]] !== undefined) counts[GROUP[j.status]]++;
+  for (const k of Object.keys(counts)) $(`c-${k}`).textContent = counts[k] || "";
+  const shown = state.filter === "all" ? jobs : jobs.filter((j) => GROUP[j.status] === state.filter);
+  $("jobs").replaceChildren(...shown.map(renderJob));
+  $("no-jobs").hidden = shown.length > 0;
+  $("clear").hidden = !jobs.some((j) => !["queued", "running"].includes(j.status));
+  $("nav-active").textContent = counts.active;
+  $("nav-active").hidden = !counts.active;
+}
+
+function renderDashboard() {
+  const jobs = state.jobs;
+  let done = 0, failed = 0, active = 0, bytes = 0, files = 0, rate = 0;
+  for (const j of jobs) {
+    const g = GROUP[j.status];
+    if (g === "active") active++;
+    else if (g === "done") done++;
+    else if (g === "problem") failed++;
+    for (const f of j.files) if (f.status === "done") { bytes += f.length || f.done || 0; files++; }
+    const s = state.speed[j.id];
+    if (j.status === "running" && s && s.rate) rate += s.rate;
+  }
+  $("st-active").textContent = active;
+  $("st-speed").textContent = active ? (rate ? `${fmtBytes(rate)}/s` : "starting…") : "idle";
+  $("st-done").textContent = done;
+  $("st-failed").textContent = failed;
+  $("st-failed").parentElement.classList.toggle("alert", failed > 0);
+  $("st-bytes").textContent = fmtBytes(bytes);
+  $("st-bytes-sub").textContent = `${files} file${files === 1 ? "" : "s"}`;
+  // running and queued first, then the newest finished ones
+  const recent = [...jobs.filter((j) => GROUP[j.status] === "active"), ...jobs.filter((j) => GROUP[j.status] !== "active")].slice(0, 5);
+  $("recent").replaceChildren(...recent.map(renderJob));
+  $("no-recent").hidden = recent.length > 0;
+}
+
+function setFilter(f) {
+  state.filter = f;
+  for (const b of $("job-tabs").querySelectorAll("button")) {
+    b.classList.toggle("active", b.dataset.filter === f);
+    b.setAttribute("aria-selected", b.dataset.filter === f ? "true" : "false");
+  }
+  renderTransfers();
+}
+
+for (const b of $("job-tabs").querySelectorAll("button")) b.addEventListener("click", () => setFilter(b.dataset.filter));
+
 $("clear").addEventListener("click", async () => {
   const { jobs } = await api("GET", "api/jobs");
   for (const j of jobs) {
@@ -471,10 +529,10 @@ async function poll() {
   let active = false;
   try {
     const { jobs } = await api("GET", "api/jobs");
+    state.jobs = jobs;
     active = jobs.some((j) => j.status === "queued" || j.status === "running");
-    $("jobs").replaceChildren(...jobs.map(renderJob));
-    $("no-jobs").hidden = jobs.length > 0;
-    $("clear").hidden = !jobs.some((j) => !["queued", "running"].includes(j.status));
+    renderTransfers();
+    renderDashboard();
   } catch (err) {
     if ($("app").hidden) return;
   }
@@ -518,20 +576,71 @@ $("cookies-clear").addEventListener("click", async () => {
 
 // ---------------------------------------------------------- account, users
 
-for (const b of document.querySelectorAll("[data-close]")) {
-  b.addEventListener("click", () => { $(b.dataset.close).hidden = true; });
+// -------------------------------------------------------------- navigation
+
+const VIEWS = { dashboard: "Dashboard", new: "New transfer", transfers: "Transfers", destinations: "Destinations",
+  account: "Account", users: "Users", settings: "Settings" };
+const ADMIN_VIEWS = new Set(["users", "settings"]);
+const ON_ENTER = {
+  account: () => { show($("pw-error")); show($("pw-ok")); },
+  destinations: () => { show($("dests-error")); show($("dests-ok")); loadDests(); },
+  users: () => { show($("users-error")); loadUsers(); },
+  settings: () => loadSettings(),
+};
+
+function viewFromHash() {
+  const v = window.location.hash.replace(/^#\/?/, "");
+  if (!VIEWS[v] || (ADMIN_VIEWS.has(v) && !isAdmin())) return "dashboard";
+  return v;
 }
 
-function openCard(id) {
-  const card = $(id);
-  card.hidden = !card.hidden;
-  if (!card.hidden) card.scrollIntoView({ behavior: "smooth", block: "start" });
-  return !card.hidden;
+function go(v) {
+  if (window.location.hash === `#${v}`) route();
+  else window.location.hash = v;
 }
 
-$("account-btn").addEventListener("click", () => {
-  show($("pw-error")); show($("pw-ok"));
-  if (openCard("account-card")) $("pw-cur").focus();
+function route() {
+  if (!state.me) return;
+  const v = viewFromHash();
+  for (const s of document.querySelectorAll(".view")) s.hidden = s.dataset.view !== v;
+  for (const a of document.querySelectorAll("[data-view]")) {
+    if (a.tagName !== "A") continue;
+    const on = a.dataset.view === v;
+    a.classList.toggle("active", on);
+    if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  }
+  $("view-title").textContent = VIEWS[v];
+  document.title = `${VIEWS[v]} · Drive Stream`;
+  $("top-new").hidden = v === "new";
+  setMenu(false);
+  if (state.view !== v) window.scrollTo(0, 0);
+  state.view = v;
+  if (ON_ENTER[v]) ON_ENTER[v]();
+}
+
+window.addEventListener("hashchange", route);
+
+function setMenu(open) {
+  $("side").classList.toggle("open", open);
+  $("scrim").hidden = !open;
+  $("menu-btn").setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+$("menu-btn").addEventListener("click", () => setMenu(!$("side").classList.contains("open")));
+$("scrim").addEventListener("click", () => setMenu(false));
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") setMenu(false); });
+
+$("quick-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const link = $("quick-link").value.trim();
+  if (!link) return $("quick-link").focus();
+  $("quick-link").value = "";
+  $("link").value = link;
+  $("tfile").value = "";
+  $("tfile-name").textContent = "";
+  $("mode").value = "auto";
+  go("new");
+  $("add-form").requestSubmit();
 });
 
 $("pw-form").addEventListener("submit", async (e) => {
@@ -546,11 +655,6 @@ $("pw-form").addEventListener("submit", async (e) => {
   } catch (err) {
     show($("pw-error"), err.message);
   }
-});
-
-$("users-btn").addEventListener("click", () => {
-  show($("users-error"));
-  if (openCard("users-card")) loadUsers();
 });
 
 async function userAction(path, body, confirmText) {
@@ -674,11 +778,6 @@ function destTypeChanged() {
 
 $("nd-type").addEventListener("change", destTypeChanged);
 
-$("dests-btn").addEventListener("click", () => {
-  show($("dests-error")); show($("dests-ok"));
-  if (openCard("dests-card")) loadDests();
-});
-
 $("dest-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   show($("dests-error")); show($("dests-ok"));
@@ -708,8 +807,8 @@ $("dest-form").addEventListener("submit", async (e) => {
 function oauthReturn() {
   const q = new URLSearchParams(window.location.search);
   if (!q.has("connected") && !q.has("oauth_error")) return;
-  history.replaceState(null, "", window.location.pathname);
-  $("dests-card").hidden = false;
+  history.replaceState(null, "", window.location.pathname + "#destinations");
+  route();
   if (q.get("connected")) show($("dests-ok"), "Google Drive connected.");
   else show($("dests-error"), q.get("oauth_error"));
 }
@@ -753,11 +852,11 @@ function jobLinks(j) {
 
 // ------------------------------------------------------------------ settings
 
-$("settings-btn").addEventListener("click", async () => {
+async function loadSettings() {
   show($("settings-error")); show($("settings-ok"));
-  if (!openCard("settings-card")) return;
+  loadCapabilities();
   try { fillSettings(await api("GET", "api/settings")); } catch (err) { show($("settings-error"), err.message); }
-});
+}
 
 function fillSettings(s) {
   $("redirect-uri").textContent = s.google.redirect_uri;
