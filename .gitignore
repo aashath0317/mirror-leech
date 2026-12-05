@@ -1,0 +1,9 @@
+# runtime data and secrets (password hash, jobs, cookies, temp downloads)
+state/
+config.json
+cookies.txt
+*.log
+
+venv/
+__pycache__/
+*.pyc

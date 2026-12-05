@@ -1,0 +1,501 @@
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const DAILY_QUOTA = 750 * 1e9;
+
+const state = {
+  meta: null,          // torrent whose files are being picked
+  waitId: null,        // link whose file list is being worked out
+  selected: new Set(),
+  open: new Set(),     // job ids whose file list is expanded
+  speed: {},           // job id -> {t, bytes, rate}
+  timer: null,
+};
+
+// ------------------------------------------------------------------ helpers
+
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") n.className = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (k === "text") n.textContent = v;
+    else n.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    n.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return n;
+}
+
+function fmtBytes(n) {
+  if (!n) return "0 B";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return `${n.toFixed(n >= 100 || i === 0 ? 0 : n >= 10 ? 1 : 2)} ${u[i]}`;
+}
+
+function fmtDur(s) {
+  if (!isFinite(s) || s < 0) return "—";
+  s = Math.round(s);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  if (h) return `${h}h ${m}m`;
+  if (m) return `${m}m ${s % 60}s`;
+  return `${s}s`;
+}
+
+function show(node, msg) {
+  node.textContent = msg || "";
+  node.hidden = !msg;
+}
+
+async function api(method, path, body) {
+  const opt = { method, headers: { "X-Requested-With": "drivestream" }, credentials: "same-origin" };
+  if (body !== undefined) {
+    opt.headers["Content-Type"] = "application/json";
+    opt.body = JSON.stringify(body);
+  }
+  let res;
+  try {
+    res = await fetch(path, opt);
+  } catch (e) {
+    throw new Error("Can't reach the server.");
+  }
+  let data = {};
+  try { data = await res.json(); } catch (e) { /* empty body */ }
+  if (res.status === 401 && path !== "api/login") {
+    signedOut();
+    throw new Error(data.error || "Please sign in.");
+  }
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status}).`);
+  return data;
+}
+
+// --------------------------------------------------------------------- auth
+
+function signedOut() {
+  clearTimeout(state.timer);
+  $("app").hidden = true;
+  $("login").hidden = false;
+  $("pw").focus();
+}
+
+async function signedIn() {
+  const me = await api("GET", "api/me");
+  $("login").hidden = true;
+  $("app").hidden = false;
+  if (!$("dest").value) $("dest").value = me.default_dest || "";
+  loadCapabilities();
+  poll();
+}
+
+$("login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("login-btn");
+  btn.disabled = true;
+  show($("login-error"));
+  try {
+    await api("POST", "api/login", { password: $("pw").value });
+    $("pw").value = "";
+    await signedIn();
+  } catch (err) {
+    show($("login-error"), err.message);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("logout").addEventListener("click", async () => {
+  try { await api("POST", "api/logout", {}); } catch (e) { /* signed out anyway */ }
+  signedOut();
+});
+
+// ------------------------------------------------------------ add a torrent
+
+$("tfile").addEventListener("change", () => {
+  const f = $("tfile").files[0];
+  $("tfile-name").textContent = f ? f.name : "";
+  if (f) $("link").value = "";
+});
+
+$("link").addEventListener("input", () => {
+  if ($("link").value.trim()) { $("tfile").value = ""; $("tfile-name").textContent = ""; }
+});
+
+function readB64(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(",")[1] || "");
+    r.onerror = () => reject(new Error("That file could not be read."));
+    r.readAsDataURL(file);
+  });
+}
+
+$("add-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  show($("add-error"));
+  const file = $("tfile").files[0];
+  const link = $("link").value.trim();
+  if (!file && !link) return show($("add-error"), "Paste a magnet link or choose a .torrent file.");
+  if (file && file.size > 10 * 1024 * 1024) return show($("add-error"), "That .torrent file is over 10 MB.");
+  $("add-btn").disabled = true;
+  try {
+    const body = file ? { torrent_b64: await readB64(file) } : { link, mode: $("mode").value };
+    const { id } = await api("POST", "api/add", body);
+    if (state.meta && state.meta.id !== id) discardPicked();
+    state.waitId = id;
+    $("add-form").hidden = true;
+    $("meta-wait").hidden = false;
+    $("meta-status").textContent = "";
+    waitMeta(id);
+  } catch (err) {
+    show($("add-error"), err.message);
+  } finally {
+    $("add-btn").disabled = false;
+  }
+});
+
+const KIND = { torrent: "Torrent", url: "Link", ytdlp: "Video", gdrive: "Drive", mega: "Mega", rclone: "rclone" };
+const WAITING = {
+  torrent: "Fetching the torrent's file list…", url: "Checking the link…", ytdlp: "Reading the video page…",
+  gdrive: "Reading the Google Drive link…", mega: "Reading the Mega link…", rclone: "Listing the rclone path…",
+};
+
+async function waitMeta(id) {
+  const started = Date.now();
+  while (state.waitId === id) {
+    try {
+      const m = await api("GET", `api/meta?id=${id}`);
+      if (state.waitId !== id) return;
+      if (m.ready) {
+        state.waitId = null;
+        resetAdd();
+        return openPicker(m);
+      }
+      if (m.error) {
+        state.waitId = null;
+        resetAdd();
+        return show($("add-error"), m.error);
+      }
+      $("meta-label").textContent = WAITING[m.kind] || "Fetching the file list…";
+      const secs = Math.round((Date.now() - started) / 1000);
+      $("meta-status").textContent = m.kind === "torrent" ? `${m.peers || 0} peers · ${secs}s` : `${secs}s`;
+    } catch (err) {
+      if (state.waitId !== id) return;
+      state.waitId = null;
+      resetAdd();
+      return show($("add-error"), err.message);
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+}
+
+function resetAdd() {
+  $("meta-wait").hidden = true;
+  $("add-form").hidden = false;
+}
+
+$("meta-cancel").addEventListener("click", () => {
+  const id = state.waitId;
+  state.waitId = null;
+  resetAdd();
+  if (id) api("POST", "api/discard", { id }).catch(() => {});
+});
+
+// --------------------------------------------------------------- file picker
+
+function openPicker(m) {
+  state.meta = m;
+  state.selected = new Set(m.files.map((f) => f.id));
+  $("t-name").textContent = m.name;
+  const sizeText = m.unknown_sizes ? (m.total ? `at least ${fmtBytes(m.total)}` : "size unknown") : fmtBytes(m.total);
+  $("t-sum").textContent = `${KIND[m.kind] || m.kind} · ${m.files.length} ${m.kind === "ytdlp" ? "video" : "file"}${m.files.length === 1 ? "" : "s"} · ${sizeText}`;
+  $("quality-box").hidden = !m.qualities;
+  if (m.qualities) {
+    $("quality").replaceChildren(...m.qualities.map((q) => el("option", { value: q.value, text: q.label })));
+  }
+  $("filter").value = "";
+  $("filter").hidden = $("all").parentElement.hidden = m.files.length < 2;
+  $("link").value = "";
+  $("tfile").value = "";
+  $("tfile-name").textContent = "";
+  show($("pick-error"));
+  $("browser").hidden = true;
+  $("pick-card").hidden = false;
+  renderFiles();
+  $("pick-card").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function visibleFiles() {
+  const q = $("filter").value.trim().toLowerCase();
+  return state.meta.files.filter((f) => !q || f.path.toLowerCase().includes(q));
+}
+
+function renderFiles() {
+  const box = $("files");
+  const vis = visibleFiles();
+  box.replaceChildren(...(vis.length ? vis.map((f) => {
+    const cb = el("input", { type: "checkbox" });
+    cb.checked = state.selected.has(f.id);
+    cb.addEventListener("change", () => {
+      cb.checked ? state.selected.add(f.id) : state.selected.delete(f.id);
+      renderSummary();
+    });
+    return el("label", { class: "file", role: "listitem" }, cb,
+      el("span", { class: "path", text: f.path }),
+      el("span", { class: "size", text: f.length === null ? "?" : fmtBytes(f.length) }));
+  }) : [el("div", { class: "none", text: "No files match." })]));
+  renderSummary();
+}
+
+function renderSummary() {
+  const m = state.meta;
+  const vis = visibleFiles();
+  const picked = m.files.filter((f) => state.selected.has(f.id));
+  const bytes = picked.reduce((a, f) => a + (f.length || 0), 0);
+  const unknown = picked.some((f) => f.length === null);
+  $("all").checked = vis.length > 0 && vis.every((f) => state.selected.has(f.id));
+  $("sel-sum").textContent = `${picked.length} of ${m.files.length} selected · ${unknown ? "≥ " : ""}${fmtBytes(bytes)}`;
+  $("start").disabled = picked.length === 0;
+  show($("quota-warn"), bytes > DAILY_QUOTA
+    ? "That's more than Google's ~750 GB daily upload limit. The transfer will stop when the limit is hit; retry the rest the next day."
+    : "");
+}
+
+$("filter").addEventListener("input", renderFiles);
+
+$("all").addEventListener("change", () => {
+  for (const f of visibleFiles()) $("all").checked ? state.selected.add(f.id) : state.selected.delete(f.id);
+  renderFiles();
+});
+
+function discardPicked() {
+  if (!state.meta) return;
+  api("POST", "api/discard", { id: state.meta.id }).catch(() => {});
+  state.meta = null;
+  $("pick-card").hidden = true;
+}
+
+$("pick-cancel").addEventListener("click", discardPicked);
+
+$("start").addEventListener("click", async () => {
+  const m = state.meta;
+  if (!m) return;
+  show($("pick-error"));
+  $("start").disabled = true;
+  try {
+    const ids = m.files.filter((f) => state.selected.has(f.id)).map((f) => f.id);
+    await api("POST", "api/jobs", { id: m.id, file_ids: ids, dest: $("dest").value,
+      quality: m.qualities ? $("quality").value : undefined });
+    state.meta = null;
+    $("pick-card").hidden = true;
+    poll();
+    $("jobs-sec").scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (err) {
+    show($("pick-error"), err.message);
+    $("start").disabled = false;
+  }
+});
+
+// ----------------------------------------------------------- folder browser
+
+$("browse").addEventListener("click", () => {
+  if (!$("browser").hidden) { $("browser").hidden = true; return; }
+  $("browser").hidden = false;
+  browse($("dest").value.trim());
+});
+
+async function browse(path) {
+  const box = $("browser");
+  box.replaceChildren(el("div", { class: "dirs" }, el("div", { class: "none", text: "Loading…" })));
+  let res;
+  try {
+    res = await api("GET", `api/dirs?path=${encodeURIComponent(path)}`);
+  } catch (err) {
+    if (path) return browse("");     // folder doesn't exist yet: show the top level
+    box.replaceChildren(el("div", { class: "dirs" }, el("div", { class: "none", text: err.message })));
+    return;
+  }
+  const parts = res.path ? res.path.split("/") : [];
+  const crumbs = el("div", { class: "crumbs" },
+    el("button", { type: "button", text: "My Drive", onclick: () => browse("") }));
+  parts.forEach((p, i) => {
+    crumbs.append(el("span", { class: "sep", text: "/" }),
+      el("button", { type: "button", text: p, onclick: () => browse(parts.slice(0, i + 1).join("/")) }));
+  });
+  crumbs.append(el("span", { class: "spacer" }),
+    el("button", { type: "button", class: "small primary", text: "Use this folder",
+      onclick: () => { $("dest").value = res.path; box.hidden = true; } }));
+  const dirs = el("div", { class: "dirs" }, res.dirs.length
+    ? res.dirs.map((d) => el("button", { type: "button", text: `📁 ${d}`,
+        onclick: () => browse(res.path ? `${res.path}/${d}` : d) }))
+    : el("div", { class: "none", text: "No folders inside." }));
+  box.replaceChildren(crumbs, dirs);
+}
+
+// ---------------------------------------------------------------- transfers
+
+const LABEL = {
+  queued: "Queued", running: "Streaming", done: "Done", failed: "Failed",
+  partial: "Partly done", cancelled: "Cancelled", interrupted: "Interrupted",
+};
+
+function jobBytes(j) {
+  let total = 0, done = 0;
+  for (const f of j.files) {
+    total += f.length || 0;
+    done += f.status === "done" ? (f.length || f.done || 0) : (f.done || 0);
+  }
+  return { total, done };
+}
+
+function jobSpeed(j, done) {
+  const now = Date.now() / 1000;
+  const s = state.speed[j.id];
+  if (j.status !== "running") { delete state.speed[j.id]; return null; }
+  if (!s) { state.speed[j.id] = { t: now, bytes: done, rate: null }; return null; }
+  const dt = now - s.t;
+  if (dt >= 1.5) {
+    const inst = Math.max(0, (done - s.bytes) / dt);
+    s.rate = s.rate === null ? inst : s.rate * 0.6 + inst * 0.4;
+    s.t = now;
+    s.bytes = done;
+  }
+  return s.rate;
+}
+
+function fileState(f) {
+  if (f.status === "running") {
+    if (f.phase && f.phase !== "streaming") {
+      return f.length ? `${f.phase} · ${Math.floor((f.done / f.length) * 100)}%` : f.phase;
+    }
+    return f.length ? `${Math.floor((f.done / f.length) * 100)}%` : fmtBytes(f.done || 0);
+  }
+  if (f.status === "done") return `Done · ${fmtBytes(f.length || f.done)}` + (f.repaired ? ` · ${f.repaired} repaired` : "");
+  return LABEL[f.status] || f.status;
+}
+
+function renderJob(j) {
+  const { total, done } = jobBytes(j);
+  const pct = total ? (done / total) * 100 : (j.status === "done" ? 100 : 0);
+  const rate = jobSpeed(j, done);
+  const repaired = j.files.reduce((a, f) => a + (f.repaired || 0), 0);
+  const nDone = j.files.filter((f) => f.status === "done").length;
+  const running = j.files.find((f) => f.status === "running");
+  const status = j.cancelling ? "cancelling" : j.status;
+
+  const actions = el("div", { class: "job-actions" });
+  if (j.status === "queued" || j.status === "running") {
+    actions.append(el("button", { type: "button", class: "small danger", text: j.cancelling ? "Cancelling…" : "Cancel",
+      disabled: j.cancelling, onclick: () => jobAction("cancel", j.id) }));
+  } else {
+    if (j.status !== "done") actions.append(el("button", { type: "button", class: "small", text: "Retry",
+      onclick: () => jobAction("retry", j.id) }));
+    actions.append(el("button", { type: "button", class: "small ghost", text: "Remove",
+      onclick: () => jobAction("remove", j.id) }));
+  }
+
+  const stats = el("div", { class: "stats" },
+    el("span", {}, el("b", { text: fmtBytes(done) }), total ? ` of ${fmtBytes(total)}` : ""),
+    j.files.length > 1 ? el("span", { text: `${nDone} / ${j.files.length} files` }) : null,
+    j.status === "running" && rate !== null ? el("span", {}, el("b", { text: `${fmtBytes(rate)}/s` })) : null,
+    j.status === "running" && rate && total > done ? el("span", { text: `ETA ${fmtDur((total - done) / rate)}` }) : null,
+    j.status === "running" && j.peers ? el("span", { text: `${j.peers.active} peers (${j.peers.seeders} seeds)` }) : null,
+    repaired ? el("span", { text: `${repaired} piece${repaired === 1 ? "" : "s"} repaired` }) : null);
+
+  const det = el("details", { class: "job-files" });
+  det.open = state.open.has(j.id);
+  det.addEventListener("toggle", () => { det.open ? state.open.add(j.id) : state.open.delete(j.id); });
+  det.append(el("summary", { text: running ? `Now: ${running.path}` : (j.files.length > 1 ? "Files" : "Details") }),
+    el("div", { class: "flist" }, j.files.map((f) => el("div", { class: "frow" },
+      el("span", { class: "fpath", text: f.remote }),
+      el("span", { class: "fstate", text: fileState(f) }),
+      f.error ? el("span", { class: "ferr", text: f.error }) : null))));
+
+  const fill = el("span");
+  fill.style.width = `${pct.toFixed(2)}%`;   // via CSSOM: the CSP forbids style="" attributes
+
+  return el("article", { class: "card job" },
+    el("div", { class: "job-head" },
+      el("div", { class: "job-title" },
+        el("h3", {}, el("span", { class: "kind", text: KIND[j.kind || "torrent"] || j.kind }), j.name, " ", el("span", { class: `pill ${j.status}`, text: status === "cancelling" ? "Cancelling" : LABEL[j.status] || j.status })),
+        el("div", { class: "muted", text: `→ ${j.dest || "My Drive"}` })),
+      actions),
+    el("div", { class: `bar ${j.status}` }, fill),
+    stats,
+    j.error ? el("p", { class: "error", text: j.error }) : null,
+    det);
+}
+
+async function jobAction(action, id) {
+  try {
+    await api("POST", `api/jobs/${action}`, { id });
+  } catch (err) {
+    alert(err.message);
+  }
+  poll();
+}
+
+$("clear").addEventListener("click", async () => {
+  const { jobs } = await api("GET", "api/jobs");
+  for (const j of jobs) {
+    if (!["queued", "running"].includes(j.status)) await api("POST", "api/jobs/remove", { id: j.id }).catch(() => {});
+  }
+  poll();
+});
+
+async function poll() {
+  clearTimeout(state.timer);
+  let active = false;
+  try {
+    const { jobs } = await api("GET", "api/jobs");
+    active = jobs.some((j) => j.status === "queued" || j.status === "running");
+    $("jobs").replaceChildren(...jobs.map(renderJob));
+    $("no-jobs").hidden = jobs.length > 0;
+    $("clear").hidden = !jobs.some((j) => !["queued", "running"].includes(j.status));
+  } catch (err) {
+    if ($("app").hidden) return;
+  }
+  state.timer = setTimeout(poll, active ? 2000 : 8000);
+}
+
+// ------------------------------------------------------ capabilities, cookies
+
+async function loadCapabilities() {
+  let c;
+  try { c = await api("GET", "api/capabilities"); } catch (e) { return; }
+  const missing = [];
+  if (!c.ytdlp) missing.push("YouTube / video sites");
+  if (!c.hosters) missing.push("file-hoster links");
+  if (!c.mega) missing.push("Mega links");
+  show($("cap-note"), missing.length
+    ? `Not installed yet: ${missing.join(", ")}. Torrents, direct links, Google Drive and rclone paths work now.`
+    : (!c.ffmpeg ? "ffmpeg isn't installed, so best-quality YouTube (separate video + audio) can't be merged yet." : ""));
+  $("cookies-state").textContent = c.cookies ? "Cookies uploaded." : "No cookies uploaded.";
+  $("cookies-clear").hidden = !c.cookies;
+}
+
+$("cookies-file").addEventListener("change", async () => {
+  const f = $("cookies-file").files[0];
+  show($("cookies-error"));
+  if (!f) return;
+  try {
+    await api("POST", "api/cookies", { cookies_b64: await readB64(f) });
+  } catch (err) {
+    show($("cookies-error"), err.message);
+  }
+  $("cookies-file").value = "";
+  loadCapabilities();
+});
+
+$("cookies-clear").addEventListener("click", async () => {
+  await api("POST", "api/cookies", { clear: true }).catch(() => {});
+  loadCapabilities();
+});
+
+// --------------------------------------------------------------------- boot
+
+signedIn().catch(() => signedOut());

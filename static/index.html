@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Drive Stream</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+
+<div id="login" class="login" hidden>
+  <form id="login-form" class="card login-card">
+    <div class="brand"><img src="icon.svg" alt="" width="28" height="28"> Drive Stream</div>
+    <p class="muted">Stream torrents straight to Google Drive.</p>
+    <label for="pw">Password</label>
+    <input id="pw" type="password" autocomplete="current-password" required>
+    <button class="primary" type="submit" id="login-btn">Sign in</button>
+    <p id="login-error" class="error" hidden></p>
+  </form>
+</div>
+
+<div id="app" hidden>
+  <header class="top">
+    <div class="brand"><img src="icon.svg" alt="" width="24" height="24"> Drive Stream</div>
+    <button id="logout" class="ghost" type="button">Sign out</button>
+  </header>
+
+  <main>
+    <section class="card" id="add-card">
+      <h2>Add a download</h2>
+      <form id="add-form">
+        <textarea id="link" rows="3" spellcheck="false"
+          placeholder="Magnet link, direct link, file-hoster page, YouTube or other video page, Google Drive or Mega link, or an rclone path like remote:folder"></textarea>
+        <div class="row wrap">
+          <label class="file-btn">
+            <input id="tfile" type="file" accept=".torrent,application/x-bittorrent">
+            <span>Choose .torrent file</span>
+          </label>
+          <span id="tfile-name" class="muted ellipsis"></span>
+          <span class="spacer"></span>
+          <label class="inline-select">Treat as
+            <select id="mode">
+              <option value="auto">Auto-detect</option>
+              <option value="direct">Direct download</option>
+              <option value="ytdlp">Video site (yt-dlp)</option>
+            </select>
+          </label>
+          <button class="primary" type="submit" id="add-btn">Get file list</button>
+        </div>
+      </form>
+      <p id="cap-note" class="warn" hidden></p>
+      <div id="meta-wait" class="wait" hidden>
+        <span class="spinner" aria-hidden="true"></span>
+        <span id="meta-label">Fetching the file list…</span>
+        <span id="meta-status" class="muted"></span>
+        <span class="spacer"></span>
+        <button id="meta-cancel" class="ghost" type="button">Cancel</button>
+      </div>
+      <p id="add-error" class="error" hidden></p>
+    </section>
+
+    <section class="card" id="pick-card" hidden>
+      <div class="pick-head">
+        <div class="pick-title">
+          <h2 id="t-name"></h2>
+          <p class="muted" id="t-sum"></p>
+        </div>
+        <button id="pick-cancel" class="ghost" type="button">Discard</button>
+      </div>
+      <div class="row wrap">
+        <input id="filter" type="search" placeholder="Filter files" autocomplete="off">
+        <label class="check"><input type="checkbox" id="all"> Select all shown</label>
+      </div>
+      <div class="files" id="files" role="list"></div>
+
+      <div class="quality" id="quality-box" hidden>
+        <label for="quality">Video quality</label>
+        <select id="quality"></select>
+        <p class="hint">Videos are downloaded to the server's disk first (merging video and audio needs a real file), then uploaded and deleted.</p>
+      </div>
+
+      <div class="dest">
+        <label for="dest">Google Drive folder</label>
+        <div class="row">
+          <input id="dest" spellcheck="false" autocomplete="off">
+          <button id="browse" class="ghost" type="button">Browse</button>
+        </div>
+        <p class="hint">Folders that don't exist yet are created.</p>
+        <div id="browser" class="browser" hidden></div>
+      </div>
+
+      <div class="row wrap foot">
+        <span id="sel-sum" class="muted"></span>
+        <span class="spacer"></span>
+        <button class="primary" id="start" type="button">Stream to Drive</button>
+      </div>
+      <p id="quota-warn" class="warn" hidden></p>
+      <p id="pick-error" class="error" hidden></p>
+    </section>
+
+    <section id="jobs-sec">
+      <div class="sec-head">
+        <h2>Transfers</h2>
+        <button id="clear" class="ghost" type="button" hidden>Clear finished</button>
+      </div>
+      <div id="jobs"></div>
+      <p id="no-jobs" class="empty muted">No transfers yet.</p>
+    </section>
+
+    <details class="card settings">
+      <summary>YouTube cookies</summary>
+      <p class="muted">If YouTube says "Sign in to confirm you're not a bot", export a cookies.txt file from a
+        browser where you're signed in to YouTube (with an extension such as "Get cookies.txt LOCALLY") and upload it here.
+        It's stored on the server, readable only by this app.</p>
+      <div class="row wrap">
+        <label class="file-btn"><input id="cookies-file" type="file" accept=".txt,text/plain"><span>Upload cookies.txt</span></label>
+        <span id="cookies-state" class="muted"></span>
+        <span class="spacer"></span>
+        <button id="cookies-clear" class="ghost small" type="button" hidden>Remove cookies</button>
+      </div>
+      <p id="cookies-error" class="error" hidden></p>
+    </details>
+
+    <p class="footnote muted">
+      Torrents, direct links, hosters, Mega and rclone sources stream straight to Drive without being stored
+      on the server; torrent pieces are checked against the torrent's hashes, Mega files against Mega's MAC,
+      and every finished file's MD5 is checked on Drive. Google Drive links are copied by Google itself.
+      Google allows about 750 GB of uploads per account per day.
+    </p>
+  </main>
+</div>
+
+</body>
+</html>
