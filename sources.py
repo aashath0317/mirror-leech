@@ -553,6 +553,7 @@ class GdriveTask(engine.Task):
             return self._stream()
         dest_dir = self.remote_path.rsplit("/", 1)[0] + "/"
         self.log(f"copyid {self.file_id} -> {dest_dir}")
+        engine.ensure_parent(self.remote_path)
         self.proc = subprocess.Popen(["rclone", "backend", "copyid", _remote_name(self.remote) + ":",
                                       self.file_id, dest_dir, "--log-level", "INFO",
                                       "--log-file", self.log_path], stdout=subprocess.DEVNULL,
@@ -857,6 +858,7 @@ class RcloneTask(engine.Task):
         if engine.is_host(self.remote_path):
             return self._cat()
         self.log(f"copyto {self.src} -> {self.remote_path}")
+        engine.ensure_parent(self.remote_path)
         self.proc = subprocess.Popen(["rclone", "copyto", self.src, self.remote_path, "--use-json-log",
                                       "--stats", "2s", "--stats-log-level", "NOTICE", "--log-level", "NOTICE",
                                       "--drive-chunk-size", engine.DRIVE_CHUNK, "--drive-server-side-across-configs"],

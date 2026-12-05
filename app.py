@@ -290,13 +290,14 @@ class Manager:
         for j in self.jobs:
             j.setdefault("kind", "torrent")
             j.setdefault("owner", owner)     # jobs from before accounts existed
-            if j["status"] in ("queued", "running"):
-                j["status"] = "interrupted"
-                j["error"] = "The server restarted before this finished. Press Retry to run the rest."
+            if j["status"] == "running":
+                # Cut off by a restart: queue it again. Finished files stay done; the file that was
+                # in progress starts over (uploads can't be resumed half way).
+                j["status"], j["started"] = "queued", None
+                j.pop("cancel", None)
                 for f in j["files"]:
-                    if f["status"] in ("queued", "running"):
-                        f["status"] = "interrupted"
-                        f["done"] = 0
+                    if f["status"] == "running":
+                        f["status"], f["done"], f["repaired"] = "queued", 0, 0
 
     def _save(self):
         save_json(JOBS_PATH, self.jobs)
@@ -666,10 +667,20 @@ class Manager:
         f["data"] = match["data"]
         return True
 
+    def _ensure_torrent(self, job):
+        """Make sure TorrServer has the job's torrent (it may have been dropped, e.g. after a restart)."""
+        tpath = os.path.join(TORRENT_DIR, job["hash"] + ".torrent")
+        if os.path.exists(tpath):
+            with open(tpath, "rb") as fh:
+                self.ts.upload(fh.read())
+        else:
+            self.ts.add(job["link"] or "magnet:?xt=urn:btih:" + job["hash"])
+
     def _run_job(self, job):
         layout = None
         if job["kind"] == "torrent":
             h = job["hash"]
+            self._ensure_torrent(job)
             deadline = time.time() + 600
             while layout is None:
                 if job.get("cancel"):

@@ -392,6 +392,21 @@ class Task:
 
 
 HOST_UPLOADERS = {}   # pseudo remote name -> callable(task, remote_path, size), for file hosts rclone can't reach
+_mkdir_lock = threading.Lock()
+
+
+def ensure_parent(remote_path):
+    """Create the folder a file is about to go into, one transfer at a time.
+
+    Google Drive allows two folders with the same name, so transfers running in
+    parallel that each create a missing folder would split files between duplicates.
+    """
+    remote, _, path = remote_path.partition(":")
+    if "/" not in path.strip("/"):
+        return
+    with _mkdir_lock:
+        subprocess.run(["rclone", "mkdir", f"{remote}:{path.strip('/').rsplit('/', 1)[0]}"],
+                       capture_output=True, timeout=120)
 
 
 def Upload(task, remote_path, size=None):
@@ -415,6 +430,7 @@ class RcloneUpload:
 
     def __init__(self, task, remote_path, size=None):
         self.task, self.remote_path, self.size = task, remote_path, size
+        ensure_parent(remote_path)
         args = ["rclone", "rcat", "--drive-chunk-size", DRIVE_CHUNK, "--low-level-retries", "20",
                 "--log-level", "INFO", "--log-file", task.log_path]
         if size is not None:
