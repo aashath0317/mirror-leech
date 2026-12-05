@@ -893,6 +893,7 @@ async function loadSettings() {
 
 function fillSettings(s) {
   $("s-parallel").value = String(s.parallel);
+  $("s-connections").value = String(s.connections);
   $("redirect-uri").textContent = s.google.redirect_uri;
   $("s-gid").value = s.google.client_id;
   $("s-gsecret").placeholder = s.google.has_secret ? "saved (leave empty to keep)" : "not set";
@@ -905,7 +906,7 @@ $("settings-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   show($("settings-error")); show($("settings-ok"));
   try {
-    const s = await api("POST", "api/settings", { parallel: Number($("s-parallel").value), google_client_id: $("s-gid").value, google_client_secret: $("s-gsecret").value,
+    const s = await api("POST", "api/settings", { parallel: Number($("s-parallel").value), connections: Number($("s-connections").value), google_client_id: $("s-gid").value, google_client_secret: $("s-gsecret").value,
       telegram_api_id: $("s-tid").value, telegram_api_hash: $("s-thash").value, telegram_bot_token: $("s-ttoken").value });
     for (const id of ["s-gsecret", "s-thash", "s-ttoken"]) $(id).value = "";
     fillSettings(s);

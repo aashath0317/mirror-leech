@@ -272,6 +272,12 @@
           but each running transfer uses up to about 200 MB of memory (this server has about 7 GB), and they all share
           the server's internet speed and Google's ~750 GB/day upload limit.
           Video-site downloads still run one at a time because they need temporary disk space.</p>
+        <label>Connections per file
+          <input id="s-connections" type="number" min="1" max="16" step="1" inputmode="numeric" required></label>
+        <p class="muted small-text">Direct links, file hosters, Mega and Google Drive links download each file over this
+          many connections at once, which is much faster when a server limits each connection. 1 turns it off.
+          If a host refuses extra connections, Drive Stream drops back automatically. Torrents aren't affected
+          (they already use many peers).</p>
         <h3 class="sub">Google sign-in (lets users connect their own Google Drive)</h3>
         <ol class="steps muted small-text">
           <li>In <b>Google Cloud Console → APIs &amp; Services → Credentials</b>, create an

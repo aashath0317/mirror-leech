@@ -43,6 +43,8 @@ LOGIN_WINDOW, LOGIN_MAX_FAILS = 15 * 60, 5
 IDLE_PROBE_TTL = 60 * 60     # drop links that were looked at but never queued
 MAX_PARALLEL = 20            # worker threads (idle ones only wait); Settings picks how many may run
 DEFAULT_PARALLEL = 3
+MAX_CONNECTIONS = 16         # per downloaded file
+DEFAULT_CONNECTIONS = 8
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 PROBE_ID = re.compile(r"^(?:[0-9a-f]{16}|[0-9a-f]{40})$")
 MAX_COOKIES = 1024 * 1024
@@ -275,6 +277,7 @@ class Manager:
         shutil.rmtree(sources.TMP_DIR, ignore_errors=True)   # leftovers from a crash
         os.makedirs(sources.TMP_DIR, exist_ok=True)
         self._load_jobs()
+        self.apply_connections()
         for i in range(MAX_PARALLEL):
             threading.Thread(target=self._worker, daemon=True, name=f"worker-{i}").start()
         threading.Thread(target=self._janitor, daemon=True).start()
@@ -564,6 +567,14 @@ class Manager:
                 raise engine.StreamError("Cancel the job first.")
             self.jobs.remove(j)
             self._save()
+
+    def apply_connections(self):
+        try:
+            n = int(self.cfg.get("connections", DEFAULT_CONNECTIONS))
+        except (TypeError, ValueError):
+            n = DEFAULT_CONNECTIONS
+        sources.CONNECTIONS = max(1, min(MAX_CONNECTIONS, n))
+        return sources.CONNECTIONS
 
     def parallel(self):
         try:
@@ -977,7 +988,8 @@ class Handler(BaseHTTPRequestHandler):
                            "redirect_uri": self.google_redirect_uri()},
                 "telegram": {"api_id": str(t.get("api_id", "")), "has_hash": bool(t.get("api_hash")),
                              "has_token": bool(t.get("bot_token"))},
-                "parallel": self.server.manager.parallel(), "max_parallel": MAX_PARALLEL}
+                "parallel": self.server.manager.parallel(), "max_parallel": MAX_PARALLEL,
+                "connections": sources.CONNECTIONS, "max_connections": MAX_CONNECTIONS}
 
     def save_settings(self, data):
         users = self.server.users
@@ -1006,8 +1018,15 @@ class Handler(BaseHTTPRequestHandler):
                 except (TypeError, ValueError):
                     raise engine.StreamError("Transfers at once must be a number.")
                 cfg["parallel"] = max(1, min(MAX_PARALLEL, n))
+            if "connections" in data:
+                try:
+                    n = int(data["connections"])
+                except (TypeError, ValueError):
+                    raise engine.StreamError("Connections per file must be a number.")
+                cfg["connections"] = max(1, min(MAX_CONNECTIONS, n))
             users._save()
         m = self.server.manager
+        m.apply_connections()
         with m.lock:
             m.wake.notify_all()             # start queued jobs now if the limit went up
 

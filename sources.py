@@ -15,6 +15,8 @@ step needs; it is stored with the job but never sent to the browser.
 """
 import base64
 import email.message
+import http.client
+import heapq
 import json
 import os
 import re
@@ -22,6 +24,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -37,6 +40,10 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0 Safari/537.36")
 CHUNK = 1 << 20
 DISK_RESERVE = 3 << 30        # always leave this much free when yt-dlp needs temp space
+CONNECTIONS = 8               # connections per downloaded file (Settings); 1 = one plain stream
+BLOCK = 16 << 20              # bytes each connection fetches per request
+FAST_SINGLE = 10e6            # bytes/s: a first connection this fast is not being throttled, so no extra ones
+PROBE_TIME = 3.0              # seconds (from its first byte) the first connection runs alone before deciding
 
 
 def venv_missing(what):
@@ -200,6 +207,310 @@ class HttpReader:
             self.task.sleep(min(2 * self.reconnects, 30))
 
 
+class MultiReader:
+    """Reads a URL in order while several connections fetch the blocks ahead in parallel.
+
+    Many servers cap the speed of each connection, so fetching different parts at
+    once is faster. The first connection runs alone for a moment: if it is already
+    fast, the others never start (on a fast server they only add overhead).
+    Blocks are handed out in order and at most a few are held in memory, so the
+    reader still produces the file front to back without disk.
+    Same interface as HttpReader: read(), close(), abort(), pos.
+    """
+
+    def __init__(self, task, url, headers, size, start, conns):
+        self.task, self.url, self.headers, self.size = task, url, headers or {}, size
+        self.pos = self.start = start
+        self.first = start // BLOCK
+        self.last = (size - 1) // BLOCK
+        self.pending = list(range(self.first, self.last + 1))      # heap of blocks not yet assigned
+        self.window = conns + 4                                      # blocks allowed ahead of the reader
+        self.done = {}                                               # block -> bytes, waiting to be read
+        self.buf, self.buf_pos = b"", 0
+        self.reading = self.first
+        self.cv = threading.Condition()
+        self.error = None
+        self.stopped = False
+        self.workers = conns
+        self.last_data = time.monotonic()
+        self.conns = set()
+        self.go = threading.Event()          # set once the first connection's speed has been judged
+        self.single = False
+        self.probe_start, self.probe_bytes = None, 0
+        self.threads = [threading.Thread(target=self._work, args=(k,), daemon=True) for k in range(conns)]
+        for t in self.threads:
+            t.start()
+
+    def _span(self, i):
+        a = max(i * BLOCK, self.start)
+        return a, min((i + 1) * BLOCK, self.size) - 1
+
+    def _judge(self, n):
+        """Called by the first connection as data arrives, until the others are released or not."""
+        now = time.monotonic()
+        if self.probe_start is None:            # time from the first byte: leave out connecting
+            self.probe_start = now
+            return
+        self.probe_bytes += n
+        took = now - self.probe_start
+        if took < PROBE_TIME and self.probe_bytes < 2 * BLOCK:
+            return
+        rate = self.probe_bytes / max(took, 1e-3)
+        with self.cv:
+            if rate >= FAST_SINGLE:
+                self.single = True
+                self.workers = 1
+                self.task.log(f"one connection already gets {rate / 1e6:.0f} MB/s; not opening more")
+            else:
+                self.task.log(f"one connection gets {rate / 1e6:.1f} MB/s; opening {len(self.threads)}")
+            self.go.set()
+            self.cv.notify_all()
+
+    def _work(self, k):
+        if k:
+            while not self.go.wait(1):
+                if self.stopped or self.error is not None:
+                    return
+            if self.single:
+                return
+        conn = _KeepAlive(self.url)        # one connection per worker, reused block after block
+        with self.cv:
+            self.conns.add(conn)
+        try:
+            while True:
+                with self.cv:
+                    while not self.stopped and self.error is None and (
+                            not self.pending or self.pending[0] >= self.reading + self.window):
+                        self.cv.wait(5)
+                    if self.stopped or self.error is not None:
+                        return
+                    if self.single and k == 0:
+                        rest = sorted(self.pending)
+                        self.pending.clear()
+                    else:
+                        rest = None
+                        i = heapq.heappop(self.pending)
+                if rest is not None:
+                    self._stream_rest(rest, conn)       # one connection is enough: one long request
+                    continue
+                try:
+                    data = self._fetch(i, conn)
+                except _TooMany:
+                    with self.cv:
+                        heapq.heappush(self.pending, i)
+                        if self.workers > 1:
+                            self.workers -= 1
+                            self.task.log(f"the server refused an extra connection; using {self.workers}")
+                            self.cv.notify_all()
+                            return
+                        self.error = StreamError("the server refused the download connection")
+                        self.cv.notify_all()
+                        return
+                except BaseException as e:
+                    with self.cv:
+                        if self.error is None and not self.stopped:
+                            self.error = e
+                        self.cv.notify_all()
+                    return
+                with self.cv:
+                    self.done[i] = data
+                    self.cv.notify_all()
+        finally:
+            with self.cv:
+                self.conns.discard(conn)
+            conn.close()
+            if k == 0 and not self.go.is_set():
+                self.go.set()               # the first connection gave up before judging: let the others try
+
+    def _fetch(self, i, conn):
+        """One block, retrying and resuming inside it until it is complete."""
+        a, b = self._span(i)
+        need = b - a + 1
+        got = bytearray()
+        tries = 0
+        while len(got) < need:
+            if self.stopped:
+                raise Cancelled()
+            h = {"User-Agent": UA, "Accept-Encoding": "identity", **self.headers,
+                 "Range": f"bytes={a + len(got)}-{b}"}
+            err = None
+            try:
+                resp = conn.get(h)
+                if resp.status in (401, 403, 404, 410):
+                    resp.read()
+                    if self.workers > 1 and time.monotonic() - self.last_data < 60:
+                        raise _TooMany()        # the link still works for the others: a per-IP connection cap
+                    raise StreamError(f"the link stopped working (HTTP {resp.status}); it may have expired")
+                if resp.status in (429, 503) and self.workers > 1:
+                    resp.read()
+                    raise _TooMany()
+                if resp.status != 206:
+                    resp.read()
+                    if resp.status == 200:
+                        raise StreamError("the server stopped honouring partial downloads")
+                    err = f"HTTP {resp.status}"
+                else:
+                    while len(got) < need:
+                        chunk = resp.read(min(CHUNK, need - len(got)))
+                        if not chunk:
+                            err = "connection ended early"
+                            conn.reset()
+                            break
+                        got += chunk
+                        self.last_data = time.monotonic()
+                        if not self.go.is_set():
+                            self._judge(len(chunk))
+            except (OSError, http.client.HTTPException) as e:
+                conn.reset()
+                if self.stopped:
+                    raise Cancelled()
+                err = str(e) or type(e).__name__
+            if err is None:
+                continue
+            if time.monotonic() - self.last_data > engine.STALL_LIMIT:
+                raise StreamError(f"no data for {engine.STALL_LIMIT // 60} minutes (last error: {err})")
+            tries += 1
+            self.task.log(f"block at byte {a + len(got)}: {err}; retrying")
+            for _ in range(min(2 * tries, 30)):
+                if self.stopped:
+                    raise Cancelled()
+                time.sleep(1)
+        return bytes(got)
+
+    def _stream_rest(self, blocks, conn):
+        """Fetch the remaining blocks with a single open-ended request, cutting it into blocks as it arrives.
+        If it breaks, the unfinished blocks go back in the queue and are fetched again from where they start."""
+        a = self._span(blocks[0])[0]
+        h = {"User-Agent": UA, "Accept-Encoding": "identity", **self.headers, "Range": f"bytes={a}-{self.size - 1}"}
+        idx = 0
+        try:
+            resp = conn.get(h)
+            if resp.status != 206:
+                resp.read()
+                raise OSError(f"HTTP {resp.status}")
+            while idx < len(blocks):
+                i = blocks[idx]
+                with self.cv:
+                    while not self.stopped and self.error is None and i >= self.reading + self.window:
+                        self.cv.wait(5)
+                    if self.stopped or self.error is not None:
+                        return
+                lo, hi = self._span(i)
+                got = bytearray()
+                while len(got) < hi - lo + 1:
+                    chunk = resp.read(min(CHUNK, hi - lo + 1 - len(got)))
+                    if not chunk:
+                        raise OSError("connection ended early")
+                    got += chunk
+                    self.last_data = time.monotonic()
+                with self.cv:
+                    self.done[i] = bytes(got)
+                    self.cv.notify_all()
+                idx += 1
+        except (OSError, http.client.HTTPException) as e:
+            conn.reset()
+            if self.stopped:
+                return
+            self.task.log(f"stream at block {blocks[idx]}: {e}; continuing block by block")
+            with self.cv:
+                for i in blocks[idx:]:
+                    heapq.heappush(self.pending, i)
+                self.single = False                 # fall back to block requests (with retries)
+                self.cv.notify_all()
+
+    def read(self, n=CHUNK):
+        self.task.check()                  # stop at once on cancel, even with blocks buffered
+        while self.buf_pos >= len(self.buf):
+            if self.reading > self.last:
+                return b""
+            with self.cv:
+                while self.reading not in self.done and self.error is None:
+                    self.task.check()
+                    self.cv.wait(1)
+                if self.reading not in self.done:
+                    raise self.error
+                self.buf, self.buf_pos = self.done.pop(self.reading), 0
+                self.reading += 1
+                self.cv.notify_all()                # a slot in the window is free
+        out = self.buf[self.buf_pos:self.buf_pos + n]
+        self.buf_pos += len(out)
+        self.pos += len(out)
+        return out
+
+    def abort(self):
+        with self.cv:
+            self.stopped = True
+            conns = list(self.conns)
+            self.cv.notify_all()
+        for c in conns:
+            c.shutdown()
+
+    def close(self):
+        self.abort()
+
+
+class _KeepAlive:
+    """A persistent HTTP(S) connection to one URL that follows redirects. Reusing it avoids a new
+    TCP and TLS start (and TCP slow start) for every block."""
+
+    def __init__(self, url):
+        self.url = url
+        self.conn = None
+
+    def get(self, headers):
+        for _ in range(6):
+            u = urllib.parse.urlsplit(self.url)
+            if self.conn is None or (self.conn.host, self.conn.port) != (u.hostname, u.port or (443 if u.scheme == "https" else 80)):
+                self.reset()
+                cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+                self.conn = cls(u.hostname, u.port, timeout=60)
+            self.conn.request("GET", (u.path or "/") + (f"?{u.query}" if u.query else ""), headers=headers)
+            resp = self.conn.getresponse()
+            if resp.status in (301, 302, 303, 307, 308) and resp.getheader("Location"):
+                resp.read()
+                self.url = urllib.parse.urljoin(self.url, resp.getheader("Location"))
+                continue
+            return resp
+        raise StreamError("too many redirects")
+
+    def shutdown(self):
+        c = self.conn
+        if c is not None and c.sock is not None:
+            try:
+                c.sock.shutdown(2)
+            except OSError:
+                pass
+
+    def reset(self):
+        if self.conn is not None:
+            self.conn.close()
+        self.conn = None
+
+    def close(self):
+        self.reset()
+
+
+class _TooMany(Exception):
+    """The server turned away one more connection (a per-IP limit), not the link itself."""
+
+
+def open_reader(task, url, headers, size, start=0):
+    """A MultiReader when the file is big enough and the server supports partial downloads, else an HttpReader."""
+    n = CONNECTIONS
+    if n > 1 and size is not None and size - start > 2 * BLOCK:
+        try:
+            h = {"User-Agent": UA, "Accept-Encoding": "identity", **(headers or {}), "Range": f"bytes={start}-{start}"}
+            with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=60) as r:
+                ranged = r.status == 206
+                final = r.geturl()            # follow redirects once, not for every block
+        except (urllib.error.URLError, OSError):
+            ranged = False
+        if ranged:
+            task.log(f"downloading with up to {n} connections")
+            return MultiReader(task, final, headers, size, start, n)
+    return HttpReader(task, url, headers, size, start=start)
+
+
 class HttpTask(engine.Task):
     def __init__(self, log_path, url, headers, size, remote_path):
         super().__init__(log_path)
@@ -207,7 +518,7 @@ class HttpTask(engine.Task):
         self.phase = "streaming"
 
     def run(self):
-        reader = self.track(HttpReader(self, self.url, self.headers, self.size))
+        reader = self.track(open_reader(self, self.url, self.headers, self.size))
         up = Upload(self, self.remote_path, self.size)
         try:
             while True:
@@ -580,7 +891,7 @@ class GdriveTask(engine.Task):
         try:
             while True:
                 hdr = {"Authorization": "Bearer " + drive_token(self.remote)}
-                reader = self.track(HttpReader(self, url, hdr, self.size, start=pos))
+                reader = self.track(open_reader(self, url, hdr, self.size, start=pos))
                 try:
                     while True:
                         chunk = reader.read()
@@ -771,7 +1082,7 @@ class MegaTask(engine.Task):
         ecb = AES.new(key, AES.MODE_ECB)
         mac_iv = _b([iv[0], iv[1], iv[0], iv[1]])
         file_mac = bytes(16)
-        reader = self.track(HttpReader(self, res["g"], {}, size))
+        reader = self.track(open_reader(self, res["g"], {}, size))
         up = Upload(self, self.remote_path, size)
         held = b""
         try:
