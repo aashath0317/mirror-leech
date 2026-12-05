@@ -22,6 +22,7 @@ import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import destinations
 import engine
 import sources
 
@@ -250,9 +251,10 @@ def is_admin(user):
 class Manager:
     """Links being looked at ("probes"), the job queue and the single worker."""
 
-    def __init__(self, cfg, users):
+    def __init__(self, cfg, users, dests):
         self.cfg = cfg
         self.users = users
+        self.dests = dests
         self.ts = engine.TorrServer()
         self.lock = threading.RLock()
         self.wake = threading.Condition(self.lock)
@@ -294,7 +296,8 @@ class Manager:
         return {"ytdlp": sources.ytdlp_available(), "hosters": sources.hoster_supports("https://pixeldrain.com/u/x"),
                 "mega": _has_module("Crypto"), "ffmpeg": shutil.which("ffmpeg") is not None,
                 "cookies": os.path.exists(sources.COOKIES),
-                "remotes": [r for r in sources.rclone_remotes() if r != self.cfg["remote"].split(":")[0]]}
+                "remotes": [r for r in sources.rclone_remotes()
+                            if r != self.cfg["remote"].split(":")[0] and not r.startswith("dsd")]}
 
     # probes
     def _torrent_probe(self, h, link, owner):
@@ -440,7 +443,7 @@ class Manager:
             self.ts.rem(pid)
 
     # jobs
-    def create_job(self, pid, ids, dest, quality, user):
+    def create_job(self, pid, ids, dest, quality, user, target=None):
         got = self._probe_files(pid, user)
         if got is None:
             raise engine.StreamError("The file list is not ready yet.")
@@ -449,7 +452,19 @@ class Manager:
         chosen = [by_id[i] for i in ids if i in by_id]
         if not chosen:
             raise engine.StreamError("Pick at least one file.")
-        dest = join_folder(user.get("folder", ""), safe_folder(dest))
+        d = self.dests.for_user(target, user) if target else None
+        if d is None:
+            dest = join_folder(user.get("folder", ""), safe_folder(dest))
+        elif d["type"] in destinations.RCLONE_TYPES:
+            dest = safe_folder(dest)
+            if d["type"] == "archive" and not dest:
+                raise engine.StreamError("Enter an Internet Archive item name (it becomes archive.org/details/<name>).")
+        else:
+            dest = ""                   # file hosts keep plain file names
+            if d["type"] in ("buzzheavier", "telegram") and p["kind"] != "ytdlp" and \
+                    any(f["length"] is None for f in chosen):
+                raise engine.StreamError(f"{destinations.TYPES[d['type']]} needs each file's size in advance, "
+                                         "and this link doesn't say how big some files are. Pick another destination.")
         in_folder = bool(extra.get("folder")) or len(files) > 1
         base = (dest + "/" if dest else "") + (safe_part(name) + "/" if in_folder else "")
         jfiles = []
@@ -469,7 +484,9 @@ class Manager:
                    "name": name, "link": p["link"], "mode": p.get("mode", "auto"), "dest": dest,
                    "quality": quality if p["kind"] == "ytdlp" else None,
                    "status": "queued", "created": time.time(), "started": None, "finished": None,
-                   "error": None, "files": jfiles, "retry_of": None}
+                   "error": None, "files": jfiles, "retry_of": None,
+                   "target": d["id"] if d else None, "target_label": d["label"] if d else None,
+                   "target_type": d["type"] if d else None}
             self.jobs.append(job)
             self._save()
             self.wake.notify_all()
@@ -517,7 +534,8 @@ class Manager:
         files = [{k: f[k] for k in keep if k in f} |
                  {"status": "queued", "done": 0, "repaired": 0, "error": None, "md5": None} for f in todo]
         with self.lock:
-            job = {k: j.get(k) for k in ("owner", "kind", "probe", "hash", "name", "link", "mode", "dest", "quality")}
+            job = {k: j.get(k) for k in ("owner", "kind", "probe", "hash", "name", "link", "mode", "dest", "quality",
+                                         "target", "target_label", "target_type", "host_ctx")}
             job.update(id=secrets.token_hex(6), status="queued", created=time.time(), started=None,
                        finished=None, error=None, files=files, retry_of=jid)
             job["kind"] = kind
@@ -564,8 +582,14 @@ class Manager:
             if job["kind"] == "torrent" and not still_needed:
                 self.ts.rem(job["hash"])
 
+    def _remote(self, job):
+        """rclone remote (or file-host pseudo remote) this job uploads to."""
+        if job.get("target"):
+            return destinations.Store.remote(self.dests.get(job["target"]))
+        return self.cfg["remote"]
+
     def _task(self, job, f, log_path, layout):
-        remote = self.cfg["remote"]
+        remote = self._remote(job)
         kind = job["kind"]
         if kind == "torrent":
             tf = next((x for x in layout.selectable() if x["ts_id"] == f["id"]), None)
@@ -580,7 +604,8 @@ class Manager:
                                      remote + f.get("remote_dir", ""), f["length"],
                                      os.path.join(sources.TMP_DIR, job["id"]))
         if kind == "gdrive":
-            return sources.GdriveTask(log_path, remote, d["file_id"], d.get("md5"), f["length"], remote + f["remote"])
+            return sources.GdriveTask(log_path, self.cfg["remote"], d["file_id"], d.get("md5"), f["length"],
+                                      remote + f["remote"])
         if kind == "mega":
             return sources.MegaTask(log_path, d["handle"], d["key"], d.get("folder"), f["length"], remote + f["remote"])
         if kind == "rclone":
@@ -630,9 +655,11 @@ class Manager:
                 tr = None
                 try:
                     tr = self._task(job, f, log_path, layout)
+                    tr.host_ctx = job.setdefault("host_ctx", {})     # e.g. one GoFile folder per transfer
                     with self.lock:
                         self.current = (job, tr)
                     f["md5"] = tr.run()
+                    f["url"] = getattr(tr, "result_url", None)
                     if getattr(tr, "remote_path", None) and job["kind"] == "ytdlp":
                         f["remote"] = tr.remote_path.split(":", 1)[1]
                         f["length"] = tr.size
@@ -685,15 +712,16 @@ class Manager:
 
     def snapshot(self, user=None):
         """Jobs as the page sees them: admins get everyone's, users their own, with paths inside their folder."""
-        root = "" if user is None or is_admin(user) else user.get("folder", "")
+        user_root = "" if user is None or is_admin(user) else user.get("folder", "")
         with self.lock:
             cur = self.current
             out = []
             for j in reversed(self.jobs):
                 if user is not None and not is_admin(user) and j.get("owner") != user["name"]:
                     continue
-                d = {k: v for k, v in j.items() if k not in ("link", "cancel", "probe")}
+                d = {k: v for k, v in j.items() if k not in ("link", "cancel", "probe", "host_ctx")}
                 d["files"] = [{k: v for k, v in f.items() if k not in ("data", "remote_dir")} for f in j["files"]]
+                root = "" if j.get("target") else user_root
                 if root:
                     d["dest"] = strip_root(d["dest"], root)
                     for f in d["files"]:
@@ -857,6 +885,64 @@ class Handler(BaseHTTPRequestHandler):
             raise engine.StreamError("Bad request.")
         return data
 
+    def public_base(self):
+        """This app's own URL as the browser sees it, e.g. https://example.com/drive/."""
+        proto = "https" if self.secure() else "http"
+        prefix = self.headers.get("X-Forwarded-Prefix", "")
+        prefix = prefix.rstrip("/") + "/" if re.fullmatch(r"(/[A-Za-z0-9_-]+)+/?", prefix) else "/"
+        host = re.sub(r"[^A-Za-z0-9.:\[\]-]", "", self.headers.get("Host", "localhost"))
+        return f"{proto}://{host}{prefix}"
+
+    def google_redirect_uri(self):
+        return self.public_base() + "oauth/google/callback"
+
+    def oauth_callback(self, q):
+        """Google sends the browser back here. Cookies may be missing (SameSite), so the state identifies the user."""
+        dests = self.server.dests
+        try:
+            if q.get("error"):
+                raise engine.StreamError("Google sign-in was cancelled." if q["error"][0] == "access_denied"
+                                         else f"Google sign-in failed: {q['error'][0]}")
+            dests.google_finish((q.get("state") or [""])[0], (q.get("code") or [""])[0])
+            target = "../../?connected=google"
+        except engine.StreamError as e:
+            target = "../../?oauth_error=" + urllib.parse.quote(str(e)[:300])
+        except Exception as e:
+            traceback.print_exc()
+            target = "../../?oauth_error=" + urllib.parse.quote(f"{type(e).__name__}: {e}"[:300])
+        return self.send(302, b"", "text/plain", headers={"Location": target})
+
+    def settings(self):
+        g = self.server.manager.cfg.get("google_oauth") or {}
+        t = self.server.manager.cfg.get("telegram") or {}
+        return {"google": {"client_id": g.get("client_id", ""), "has_secret": bool(g.get("client_secret")),
+                           "redirect_uri": self.google_redirect_uri()},
+                "telegram": {"api_id": str(t.get("api_id", "")), "has_hash": bool(t.get("api_hash")),
+                             "has_token": bool(t.get("bot_token"))}}
+
+    def save_settings(self, data):
+        users = self.server.users
+        cfg = self.server.manager.cfg
+        with users.lock:
+            g = dict(cfg.get("google_oauth") or {})
+            if "google_client_id" in data:
+                g["client_id"] = str(data["google_client_id"]).strip()
+            if data.get("google_client_secret"):
+                g["client_secret"] = str(data["google_client_secret"]).strip()
+            cfg["google_oauth"] = g
+            t = dict(cfg.get("telegram") or {})
+            if "telegram_api_id" in data:
+                api_id = str(data["telegram_api_id"]).strip()
+                if api_id and not api_id.isdigit():
+                    raise engine.StreamError("The Telegram API ID is a number (from my.telegram.org).")
+                t["api_id"] = api_id
+            if data.get("telegram_api_hash"):
+                t["api_hash"] = str(data["telegram_api_hash"]).strip()
+            if data.get("telegram_bot_token"):
+                t["bot_token"] = str(data["telegram_bot_token"]).strip()
+            cfg["telegram"] = t
+            users._save()
+
     def current_user(self):
         """The signed-in, enabled account for this request, or None."""
         name = self.server.sessions.user(self.cookie(self.server.cookie_name))
@@ -872,6 +958,8 @@ class Handler(BaseHTTPRequestHandler):
         path = url.path
         if path == "/":
             path = "/index.html"
+        if path == "/oauth/google/callback":
+            return self.oauth_callback(urllib.parse.parse_qs(url.query))
         if not path.startswith("/api/"):
             return self.static(path)
         user = self.current_user()
@@ -896,8 +984,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, caps)
             if path == "/api/jobs":
                 return self.send(200, {"jobs": m.snapshot(user)})
+            if path == "/api/destinations":
+                import tg
+                return self.send(200, {"items": self.server.dests.public(user["name"]),
+                                       "google": self.server.dests.google_ready(), "telegram": tg.configured(m.cfg)})
+            if path == "/api/oauth/google/start":
+                return self.send(200, {"url": self.server.dests.google_start(user, self.google_redirect_uri())})
+            if path == "/api/settings":
+                if not is_admin(user):
+                    return self.error(403, "Only admins can change settings.")
+                return self.send(200, self.settings())
             if path == "/api/dirs":
                 folder = safe_folder((q.get("path") or [""])[0])
+                target = (q.get("target") or [""])[0]
+                if target:
+                    d = self.server.dests.for_user(target, user)
+                    if d["type"] not in ("gdrive", "mega"):
+                        return self.error(400, "That destination has no folders to browse.")
+                    return self.send(200, {"path": folder, "dirs": engine.list_dirs(destinations.Store.remote(d), folder)})
                 try:
                     dirs = engine.list_dirs(m.cfg["remote"], join_folder(root, folder))
                 except engine.StreamError:
@@ -957,7 +1061,25 @@ class Handler(BaseHTTPRequestHandler):
                     return self.error(400, "Bad id.")
                 ids = [i for i in data.get("file_ids", []) if isinstance(i, int)]
                 quality = data.get("quality") if isinstance(data.get("quality"), str) else None
-                return self.send(200, {"id": m.create_job(pid, ids, str(data.get("dest", "")), quality, user)})
+                target = str(data["target"]) if data.get("target") else None
+                return self.send(200, {"id": m.create_job(pid, ids, str(data.get("dest", "")), quality, user, target)})
+            if path == "/api/destinations/add":
+                dests = self.server.dests
+                typ, label = data.get("type"), str(data.get("label", "")).strip()
+                if typ in ("gofile", "buzzheavier", "pixeldrain"):
+                    d = dests.add_key(user["name"], typ, str(data.get("key", "")), label)
+                elif typ == "mega":
+                    d = dests.add_mega(user["name"], str(data.get("email", "")), str(data.get("password", "")), label)
+                elif typ == "archive":
+                    d = dests.add_archive(user["name"], str(data.get("access", "")), str(data.get("secret", "")), label)
+                elif typ == "telegram":
+                    d = dests.add_telegram(user["name"], str(data.get("chat", "")), label)
+                else:
+                    return self.error(400, "Unknown destination type.")
+                return self.send(200, {"id": d["id"]})
+            if path == "/api/destinations/remove":
+                self.server.dests.remove(str(data.get("id", "")), user)
+                return self.send(200, {"ok": True})
             if path == "/api/jobs/cancel":
                 m.cancel(str(data.get("id", "")), user)
                 return self.send(200, {"ok": True})
@@ -973,10 +1095,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.sessions.drop_user(user["name"], keep=self.cookie(self.server.cookie_name))
                 return self.send(200, {"ok": True})
             if not is_admin(user):
-                if path in ("/api/cookies",) or path.startswith("/api/users"):
+                if path in ("/api/cookies", "/api/settings") or path.startswith("/api/users"):
                     return self.error(403, "Only admins can do that.")
                 return self.error(404, "Not found.")
             # ---- admin only below
+            if path == "/api/settings":
+                self.save_settings(data)
+                return self.send(200, self.settings())
             if path == "/api/cookies":
                 if data.get("clear"):
                     try:
@@ -1015,6 +1140,7 @@ class Handler(BaseHTTPRequestHandler):
                 name = str(data.get("name", ""))
                 users.delete(name, user["name"])
                 self.server.sessions.drop_user(name)
+                self.server.dests.remove_owner(name)
                 return self.send(200, {"ok": True})
         except engine.StreamError as e:
             return self.error(400, str(e))
@@ -1074,7 +1200,8 @@ def main():
     srv = ThreadingHTTPServer(LISTEN, Handler)
     srv.daemon_threads = True
     srv.users = Users(cfg)
-    srv.manager = Manager(cfg, srv.users)
+    srv.dests = destinations.Store(cfg)
+    srv.manager = Manager(cfg, srv.users, srv.dests)
     srv.sessions = Sessions()
     srv.cookie_name = "ds_session"
     print(f"Drive Stream on http://{LISTEN[0]}:{LISTEN[1]}  ({len(cfg['users'])} account(s))", flush=True)

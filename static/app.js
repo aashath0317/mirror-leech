@@ -11,6 +11,7 @@ const state = {
   speed: {},           // job id -> {t, bytes, rate}
   timer: null,
   me: null,            // {user, role, folder, default_dest}
+  dests: [],           // this user's own destinations
 };
 
 // ------------------------------------------------------------------ helpers
@@ -95,8 +96,10 @@ async function signedIn() {
   $("app").hidden = false;
   $("who").replaceChildren(me.user, isAdmin() ? el("span", { class: "role", text: "admin" }) : "");
   $("pw-user").value = me.user;
-  $("users-btn").hidden = $("cookies-card").hidden = !isAdmin();
-  $("users-card").hidden = $("account-card").hidden = true;
+  $("users-btn").hidden = $("settings-btn").hidden = $("cookies-card").hidden = !isAdmin();
+  for (const id of ["users-card", "account-card", "dests-card", "settings-card"]) $(id).hidden = true;
+  loadDests();
+  oauthReturn();
   if (!$("dest").value) $("dest").value = me.default_dest || "";
   loadCapabilities();
   poll();
@@ -235,6 +238,7 @@ function openPicker(m) {
   $("tfile-name").textContent = "";
   show($("pick-error"));
   $("browser").hidden = true;
+  fillTargets();
   $("pick-card").hidden = false;
   renderFiles();
   $("pick-card").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -299,7 +303,7 @@ $("start").addEventListener("click", async () => {
   $("start").disabled = true;
   try {
     const ids = m.files.filter((f) => state.selected.has(f.id)).map((f) => f.id);
-    await api("POST", "api/jobs", { id: m.id, file_ids: ids, dest: $("dest").value,
+    await api("POST", "api/jobs", { id: m.id, file_ids: ids, dest: $("dest").value, target: $("target").value || undefined,
       quality: m.qualities ? $("quality").value : undefined });
     state.meta = null;
     $("pick-card").hidden = true;
@@ -324,7 +328,8 @@ async function browse(path) {
   box.replaceChildren(el("div", { class: "dirs" }, el("div", { class: "none", text: "Loading…" })));
   let res;
   try {
-    res = await api("GET", `api/dirs?path=${encodeURIComponent(path)}`);
+    const t = $("target").value;
+    res = await api("GET", `api/dirs?path=${encodeURIComponent(path)}${t ? `&target=${encodeURIComponent(t)}` : ""}`);
   } catch (err) {
     if (path) return browse("");     // folder doesn't exist yet: show the top level
     box.replaceChildren(el("div", { class: "dirs" }, el("div", { class: "none", text: err.message })));
@@ -332,7 +337,7 @@ async function browse(path) {
   }
   const parts = res.path ? res.path.split("/") : [];
   const crumbs = el("div", { class: "crumbs" },
-    el("button", { type: "button", text: rootLabel(), onclick: () => browse("") }));
+    el("button", { type: "button", text: currentTarget() ? currentTarget().label : rootLabel(), onclick: () => browse("") }));
   parts.forEach((p, i) => {
     crumbs.append(el("span", { class: "sep", text: "/" }),
       el("button", { type: "button", text: p, onclick: () => browse(parts.slice(0, i + 1).join("/")) }));
@@ -423,7 +428,8 @@ function renderJob(j) {
   det.append(el("summary", { text: running ? `Now: ${running.path}` : (j.files.length > 1 ? "Files" : "Details") }),
     el("div", { class: "flist" }, j.files.map((f) => el("div", { class: "frow" },
       el("span", { class: "fpath", text: f.remote }),
-      el("span", { class: "fstate", text: fileState(f) }),
+      el("span", { class: "fstate" }, fileState(f), f.url ? el("a", { href: f.url, target: "_blank", rel: "noopener noreferrer",
+        class: "flink", text: "Open" }) : null),
       f.error ? el("span", { class: "ferr", text: f.error }) : null))));
 
   const fill = el("span");
@@ -433,7 +439,9 @@ function renderJob(j) {
     el("div", { class: "job-head" },
       el("div", { class: "job-title" },
         el("h3", {}, el("span", { class: "kind", text: KIND[j.kind || "torrent"] || j.kind }), j.name, " ", el("span", { class: `pill ${j.status}`, text: status === "cancelling" ? "Cancelling" : LABEL[j.status] || j.status })),
-        el("div", { class: "muted", text: `→ ${j.dest || rootLabel()}` + (isAdmin() && j.owner ? ` · by ${j.owner}` : "") })),
+        el("div", { class: "muted", text: `→ ${j.target_label ? j.target_label + (j.dest ? ` / ${j.dest}` : "") : (j.dest || rootLabel())}`
+          + (isAdmin() && j.owner ? ` · by ${j.owner}` : "") }),
+        jobLinks(j)),
       actions),
     el("div", { class: `bar ${j.status}` }, fill),
     stats,
@@ -609,6 +617,170 @@ $("user-form").addEventListener("submit", async (e) => {
     show($("users-error"), err.message);
   }
   loadUsers();
+});
+
+// ------------------------------------------------------------ destinations
+
+const DEST_HELP = {
+  gdrive: "Sign in with Google and allow Drive access. Drive Stream can only see the files and folders it creates in your Drive.",
+  gofile: "Leave the token empty to upload as a guest (one link per transfer). With an account token (gofile.io/myprofile) files go into your account. GoFile deletes files nobody downloads for a while.",
+  pixeldrain: "Needs an API key from pixeldrain.com/user/api_keys.",
+  buzzheavier: "Leave the account ID empty for anonymous uploads, which expire after a few days. Your account ID is on buzzheavier.com/settings.",
+  mega: "Your Mega login. It's stored on the server, readable only by Drive Stream. Accounts with two-factor login can't be used.",
+  telegram: "Files are posted by the server's bot; files over 2 GB are split into 2 GB parts (.001, .002, …). Add the bot to your channel or group as an admin, or start a chat with it, then enter @channelname or the numeric chat ID.",
+  archive: "Keys from archive.org/account/s3.php. Each transfer goes into an archive.org item you name; everything there is public.",
+};
+const KEY_LABEL = { gofile: "Account token (optional)", pixeldrain: "API key", buzzheavier: "Account ID (optional)" };
+
+const currentTarget = () => state.dests.find((d) => d.id === $("target").value) || null;
+
+async function loadDests() {
+  try {
+    const r = await api("GET", "api/destinations");
+    state.dests = r.items;
+    state.destCaps = r;
+  } catch (e) { return; }
+  renderDests();
+  if (!$("pick-card").hidden) fillTargets();
+}
+
+function renderDests() {
+  $("dests-list").replaceChildren(...(state.dests.length ? state.dests.map((d) => el("div", { class: "user" },
+    el("div", { class: "user-main" }, el("span", { class: "kind", text: d.type_label }), el("b", { text: d.label })),
+    el("div", { class: "user-actions" }, el("button", { type: "button", class: "small danger", text: "Remove",
+      onclick: async () => {
+        if (!confirm(`Remove ${d.label}? Files already uploaded stay where they are.`)) return;
+        try { await api("POST", "api/destinations/remove", { id: d.id }); } catch (err) { show($("dests-error"), err.message); }
+        loadDests();
+      } })))) : [el("div", { class: "none muted small-text", text: "No destinations yet: transfers go to the server's Google Drive." })]));
+  destTypeChanged();
+}
+
+function destTypeChanged() {
+  const t = $("nd-type").value;
+  $("nd-help").textContent = DEST_HELP[t] || "";
+  for (const l of $("dest-form").querySelectorAll("label[data-for]")) l.hidden = !l.dataset.for.split(" ").includes(t);
+  $("nd-key-label").textContent = KEY_LABEL[t] || "Key";
+  const caps = state.destCaps || {};
+  const blocked = (t === "gdrive" && !caps.google) || (t === "telegram" && !caps.telegram);
+  $("nd-submit").textContent = t === "gdrive" ? "Sign in with Google" : "Add";
+  $("nd-submit").disabled = blocked;
+  if (blocked) {
+    $("nd-help").textContent += isAdmin()
+      ? " It isn't set up yet: open Settings to add it."
+      : " An admin hasn't set this up on the server yet.";
+  }
+}
+
+$("nd-type").addEventListener("change", destTypeChanged);
+
+$("dests-btn").addEventListener("click", () => {
+  show($("dests-error")); show($("dests-ok"));
+  if (openCard("dests-card")) loadDests();
+});
+
+$("dest-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  show($("dests-error")); show($("dests-ok"));
+  const t = $("nd-type").value;
+  const btn = $("nd-submit");
+  btn.disabled = true;
+  try {
+    if (t === "gdrive") {
+      const { url } = await api("GET", "api/oauth/google/start");
+      window.location.href = url;
+      return;
+    }
+    await api("POST", "api/destinations/add", { type: t, label: $("nd-label").value, key: $("nd-key").value,
+      email: $("nd-email").value, password: $("nd-pass").value, access: $("nd-access").value,
+      secret: $("nd-secret").value, chat: $("nd-chat").value });
+    $("dest-form").reset();
+    show($("dests-ok"), "Destination added.");
+    loadDests();
+  } catch (err) {
+    show($("dests-error"), err.message);
+  } finally {
+    btn.disabled = false;
+    destTypeChanged();
+  }
+});
+
+function oauthReturn() {
+  const q = new URLSearchParams(window.location.search);
+  if (!q.has("connected") && !q.has("oauth_error")) return;
+  history.replaceState(null, "", window.location.pathname);
+  $("dests-card").hidden = false;
+  if (q.get("connected")) show($("dests-ok"), "Google Drive connected.");
+  else show($("dests-error"), q.get("oauth_error"));
+}
+
+function fillTargets() {
+  const keep = $("target").value;
+  const serverOpt = el("option", { value: "", text: state.me && state.me.folder
+    ? `Server Google Drive (your folder)` : "Server Google Drive" });
+  $("target").replaceChildren(serverOpt, ...state.dests.map((d) => el("option", { value: d.id, text: `${d.label}` })));
+  if (state.dests.some((d) => d.id === keep)) $("target").value = keep;
+  targetChanged();
+}
+
+function targetChanged() {
+  const d = currentTarget();
+  $("browser").hidden = true;
+  $("folder-box").hidden = d !== null && !d.folders;
+  $("browse").hidden = d !== null && !d.browse;
+  if (!d) {
+    $("dest-label").textContent = "Google Drive folder";
+    $("dest-hint").textContent = "Folders that don't exist yet are created.";
+  } else if (d.type === "archive") {
+    $("dest-label").textContent = "Internet Archive item name";
+    $("dest-hint").textContent = "Becomes archive.org/details/<name>. Use a new, unique name (letters, numbers, - and _).";
+    if (!/^[A-Za-z0-9_-]{5,}$/.test($("dest").value)) $("dest").value = `drivestream-${Math.random().toString(36).slice(2, 10)}`;
+  } else {
+    $("dest-label").textContent = `Folder in ${d.label}`;
+    $("dest-hint").textContent = "Folders that don't exist yet are created.";
+  }
+  if ($("start")) $("start").textContent = d && !d.folders ? `Upload to ${d.type_label}` : "Start transfer";
+}
+
+$("target").addEventListener("change", targetChanged);
+
+function jobLinks(j) {
+  const urls = [...new Set(j.files.map((f) => f.url).filter(Boolean))];
+  if (urls.length !== 1) return null;            // several links are listed per file instead
+  return el("div", { class: "joblink" }, el("a", { href: urls[0], target: "_blank", rel: "noopener noreferrer",
+    text: "Open download link ↗" }));
+}
+
+// ------------------------------------------------------------------ settings
+
+$("settings-btn").addEventListener("click", async () => {
+  show($("settings-error")); show($("settings-ok"));
+  if (!openCard("settings-card")) return;
+  try { fillSettings(await api("GET", "api/settings")); } catch (err) { show($("settings-error"), err.message); }
+});
+
+function fillSettings(s) {
+  $("redirect-uri").textContent = s.google.redirect_uri;
+  $("s-gid").value = s.google.client_id;
+  $("s-gsecret").placeholder = s.google.has_secret ? "saved (leave empty to keep)" : "not set";
+  $("s-tid").value = s.telegram.api_id;
+  $("s-thash").placeholder = s.telegram.has_hash ? "saved (leave empty to keep)" : "not set";
+  $("s-ttoken").placeholder = s.telegram.has_token ? "saved (leave empty to keep)" : "not set";
+}
+
+$("settings-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  show($("settings-error")); show($("settings-ok"));
+  try {
+    const s = await api("POST", "api/settings", { google_client_id: $("s-gid").value, google_client_secret: $("s-gsecret").value,
+      telegram_api_id: $("s-tid").value, telegram_api_hash: $("s-thash").value, telegram_bot_token: $("s-ttoken").value });
+    for (const id of ["s-gsecret", "s-thash", "s-ttoken"]) $(id).value = "";
+    fillSettings(s);
+    show($("settings-ok"), "Saved.");
+    loadDests();
+  } catch (err) {
+    show($("settings-error"), err.message);
+  }
 });
 
 // --------------------------------------------------------------------- boot

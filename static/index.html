@@ -30,7 +30,9 @@
     <div class="brand"><img src="icon.svg" alt="" width="24" height="24"> Drive Stream</div>
     <div class="top-actions">
       <span id="who" class="who"></span>
+      <button id="dests-btn" class="ghost" type="button">Destinations</button>
       <button id="users-btn" class="ghost" type="button" hidden>Users</button>
+      <button id="settings-btn" class="ghost" type="button" hidden>Settings</button>
       <button id="account-btn" class="ghost" type="button">Password</button>
       <button id="logout" class="ghost" type="button">Sign out</button>
     </div>
@@ -73,6 +75,76 @@
         <div class="row"><button class="primary" type="submit">Add user</button></div>
       </form>
       <p id="users-error" class="error" hidden></p>
+    </section>
+
+    <section class="card" id="dests-card" hidden>
+      <div class="sec-head">
+        <h2>Your destinations</h2>
+        <button class="ghost small" type="button" data-close="dests-card">Close</button>
+      </div>
+      <p class="muted small-text">Besides the server's Google Drive, transfers can go to your own accounts.
+        Only you can see and use the destinations you add.</p>
+      <p id="dests-ok" class="okmsg" hidden></p>
+      <div id="dests-list" class="users"></div>
+      <h3 class="sub">Add a destination</h3>
+      <div class="row wrap">
+        <select id="nd-type">
+          <option value="gdrive">Google Drive (sign in with Google)</option>
+          <option value="gofile">GoFile</option>
+          <option value="pixeldrain">Pixeldrain</option>
+          <option value="buzzheavier">BuzzHeavier</option>
+          <option value="mega">Mega</option>
+          <option value="telegram">Telegram</option>
+          <option value="archive">Internet Archive</option>
+        </select>
+      </div>
+      <p id="nd-help" class="muted small-text"></p>
+      <form id="dest-form" class="grid-form two">
+        <label data-for="gofile pixeldrain buzzheavier"><span id="nd-key-label">Key</span>
+          <input id="nd-key" autocomplete="off" spellcheck="false"></label>
+        <label data-for="mega">Mega email <input id="nd-email" type="email" autocomplete="off"></label>
+        <label data-for="mega">Mega password <input id="nd-pass" type="password" autocomplete="new-password"></label>
+        <label data-for="archive">Access key <input id="nd-access" autocomplete="off" spellcheck="false"></label>
+        <label data-for="archive">Secret key <input id="nd-secret" type="password" autocomplete="off"></label>
+        <label data-for="telegram">Chat <input id="nd-chat" autocomplete="off" spellcheck="false"
+          placeholder="@mychannel or -1001234567890"></label>
+        <label data-for="gofile pixeldrain buzzheavier mega archive telegram">Name (optional)
+          <input id="nd-label" autocomplete="off" maxlength="80"></label>
+        <div class="row"><button class="primary" type="submit" id="nd-submit">Add</button></div>
+      </form>
+      <p id="dests-error" class="error" hidden></p>
+    </section>
+
+    <section class="card" id="settings-card" hidden>
+      <div class="sec-head">
+        <h2>Settings</h2>
+        <button class="ghost small" type="button" data-close="settings-card">Close</button>
+      </div>
+      <form id="settings-form" class="grid-form">
+        <h3 class="sub">Google sign-in (lets users connect their own Google Drive)</h3>
+        <ol class="steps muted small-text">
+          <li>In <b>Google Cloud Console → APIs &amp; Services → Credentials</b>, create an
+            <b>OAuth client ID</b> of type <b>Web application</b>.</li>
+          <li>Under <b>Authorized redirect URIs</b> add exactly: <code id="redirect-uri"></code></li>
+          <li>On the <b>OAuth consent screen</b> (Audience), press <b>Publish app</b>, so anyone can connect and
+            the connection doesn't expire after 7 days. The app only asks for the <i>drive.file</i> permission
+            (files it creates), so Google doesn't need to review it.</li>
+          <li>Make sure the <b>Google Drive API</b> is enabled, then paste the client ID and secret here.</li>
+        </ol>
+        <label>Client ID <input id="s-gid" autocomplete="off" spellcheck="false"></label>
+        <label>Client secret <input id="s-gsecret" type="password" autocomplete="off" placeholder="unchanged"></label>
+        <h3 class="sub">Telegram bot (posts files to users' chats and channels)</h3>
+        <p class="muted small-text">API ID and hash come from my.telegram.org; the bot token from @BotFather.
+          Files over 2 GB are posted in 2 GB parts.</p>
+        <div class="grid-form two">
+          <label>API ID <input id="s-tid" autocomplete="off" inputmode="numeric"></label>
+          <label>API hash <input id="s-thash" type="password" autocomplete="off" placeholder="unchanged"></label>
+          <label>Bot token <input id="s-ttoken" type="password" autocomplete="off" placeholder="unchanged"></label>
+        </div>
+        <div class="row"><button class="primary" type="submit">Save settings</button></div>
+      </form>
+      <p id="settings-error" class="error" hidden></p>
+      <p id="settings-ok" class="okmsg" hidden></p>
     </section>
 
     <section class="card" id="add-card">
@@ -129,19 +201,24 @@
       </div>
 
       <div class="dest">
-        <label for="dest">Google Drive folder</label>
+        <label for="target">Upload to</label>
+        <select id="target"></select>
+      </div>
+
+      <div class="dest" id="folder-box">
+        <label for="dest" id="dest-label">Google Drive folder</label>
         <div class="row">
           <input id="dest" spellcheck="false" autocomplete="off">
           <button id="browse" class="ghost" type="button">Browse</button>
         </div>
-        <p class="hint">Folders that don't exist yet are created.</p>
+        <p class="hint" id="dest-hint">Folders that don't exist yet are created.</p>
         <div id="browser" class="browser" hidden></div>
       </div>
 
       <div class="row wrap foot">
         <span id="sel-sum" class="muted"></span>
         <span class="spacer"></span>
-        <button class="primary" id="start" type="button">Stream to Drive</button>
+        <button class="primary" id="start" type="button">Start transfer</button>
       </div>
       <p id="quota-warn" class="warn" hidden></p>
       <p id="pick-error" class="error" hidden></p>

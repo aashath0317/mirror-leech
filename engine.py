@@ -371,7 +371,22 @@ class Task:
             fh.write(time.strftime("%Y/%m/%d %H:%M:%S ") + "DRIVESTREAM " + msg + "\n")
 
 
-class Upload:
+HOST_UPLOADERS = {}   # pseudo remote name -> callable(task, remote_path, size), for file hosts rclone can't reach
+
+
+def Upload(task, remote_path, size=None):
+    """Starts uploading one stream: to a file host's own API if the remote is one, else with rclone."""
+    host = HOST_UPLOADERS.get(remote_path.split(":", 1)[0])
+    if host is not None:
+        return host(task, remote_path, size)
+    return RcloneUpload(task, remote_path, size)
+
+
+def is_host(remote_path):
+    return remote_path.split(":", 1)[0] in HOST_UPLOADERS
+
+
+class RcloneUpload:
     """Pipes bytes into `rclone rcat`, then checks the MD5 that Drive reports.
 
     The upload only completes when finish() closes the pipe, so a caller can

@@ -303,3 +303,12 @@ select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-s
   .grid-form.two { grid-template-columns: 1fr; }
   .top { flex-wrap: wrap; gap: 8px; }
 }
+
+/* destinations */
+.flink { margin-left: 8px; color: var(--accent); }
+.joblink a { color: var(--accent); font-size: 14px; font-weight: 550; }
+.steps { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px;
+  background: var(--idle-soft); padding: 1px 5px; border-radius: 5px; overflow-wrap: anywhere; }
+#target { width: 100%; }
+.users .none { padding: 10px 12px; }

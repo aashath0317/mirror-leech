@@ -530,7 +530,11 @@ def probe_gdrive(link, remote):
 
 
 class GdriveTask(engine.Task):
-    """Server-side copy inside Google Drive: no data passes through this server."""
+    """Server-side copy inside Google Drive: no data passes through this server.
+
+    When the destination is another account or a file host, the file is streamed
+    through this server from the Drive API instead.
+    """
 
     def __init__(self, log_path, remote, file_id, md5, size, remote_path):
         super().__init__(log_path)
@@ -545,6 +549,8 @@ class GdriveTask(engine.Task):
             self.proc.kill()
 
     def run(self):
+        if self.remote_path.split(":", 1)[0] != _remote_name(self.remote):
+            return self._stream()
         dest_dir = self.remote_path.rsplit("/", 1)[0] + "/"
         self.log(f"copyid {self.file_id} -> {dest_dir}")
         self.proc = subprocess.Popen(["rclone", "backend", "copyid", _remote_name(self.remote) + ":",
@@ -562,6 +568,43 @@ class GdriveTask(engine.Task):
             if got is not None and got != self.md5:
                 raise StreamError(f"MD5 of the copy ({got}) differs from the original ({self.md5})")
         return self.md5
+
+    def _stream(self):
+        self.phase = "streaming"
+        url = (f"https://www.googleapis.com/drive/v3/files/{urllib.parse.quote(self.file_id)}"
+               "?alt=media&supportsAllDrives=true")
+        self.log(f"streaming Drive file {self.file_id} -> {self.remote_path}")
+        up = Upload(self, self.remote_path, self.size)
+        pos, refreshes = 0, 0
+        try:
+            while True:
+                hdr = {"Authorization": "Bearer " + drive_token(self.remote)}
+                reader = self.track(HttpReader(self, url, hdr, self.size, start=pos))
+                try:
+                    while True:
+                        chunk = reader.read()
+                        if not chunk:
+                            break
+                        up.write(chunk)
+                        self.done += len(chunk)
+                    break
+                except StreamError as e:
+                    # access tokens last an hour; long downloads need a fresh one
+                    if "expired" not in str(e) or refreshes >= 50 or self.size is None:
+                        raise
+                    refreshes += 1
+                    pos = reader.pos
+                    self.log("Drive access token expired; refreshing and resuming")
+                finally:
+                    reader.close()
+                    self.untrack(reader)
+            md5 = up.finish()
+        except BaseException:
+            up.discard()
+            raise
+        if self.md5 and md5 != self.md5:
+            raise StreamError(f"MD5 of the upload ({md5}) differs from the original ({self.md5})")
+        return md5
 
 
 # -------------------------------------------------------------------- Mega
@@ -811,6 +854,8 @@ class RcloneTask(engine.Task):
             self.proc.kill()
 
     def run(self):
+        if engine.is_host(self.remote_path):
+            return self._cat()
         self.log(f"copyto {self.src} -> {self.remote_path}")
         self.proc = subprocess.Popen(["rclone", "copyto", self.src, self.remote_path, "--use-json-log",
                                       "--stats", "2s", "--stats-log-level", "NOTICE", "--log-level", "NOTICE",
@@ -837,3 +882,28 @@ class RcloneTask(engine.Task):
         self.done = self.size or self.done
         # rclone already compares sizes and any hash both sides support after each copy.
         return engine.drive_md5(self.remote_path)
+
+    def _cat(self):
+        """To a file host: `rclone cat` piped into the host's upload."""
+        self.phase = "streaming"
+        self.log(f"cat {self.src} -> {self.remote_path}")
+        self.proc = subprocess.Popen(["rclone", "cat", self.src, "--log-level", "INFO", "--log-file", self.log_path],
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        up = Upload(self, self.remote_path, self.size)
+        try:
+            while True:
+                chunk = self.proc.stdout.read(CHUNK)
+                if not chunk:
+                    break
+                up.write(chunk)
+                self.done += len(chunk)
+            rc = self.proc.wait()
+            self.check()
+            if rc != 0:
+                raise StreamError("rclone could not read the source: " + engine._last_error(self.log_path))
+            return up.finish()
+        except BaseException:
+            up.discard()
+            if self.proc.poll() is None:
+                self.proc.kill()
+            raise

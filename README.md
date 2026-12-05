@@ -13,9 +13,30 @@ without storing them on the server, so files larger than the server's disk work.
 | Any rclone remote | `remote:path` copied with rclone |
 | Video sites (yt-dlp) | Downloaded to temporary disk, merged with ffmpeg, uploaded, then deleted |
 
-Every upload goes through `rclone rcat`, and the MD5 that Google Drive reports
-is compared with the MD5 of what was sent. A failed or cancelled upload leaves
-nothing behind on Drive.
+Every upload is checked: the MD5 (or SHA-256) the destination reports is compared
+with what was sent. A failed or cancelled upload leaves nothing behind.
+
+## Destinations
+
+By default files go to the server's Google Drive. Each user can also add their own
+destinations under **Destinations** (only they can see and use them):
+
+| Destination | Setup | Notes |
+|---|---|---|
+| Their own Google Drive | Sign in with Google | Needs the admin's Google OAuth client (Settings). Uses the `drive.file` permission: the app only sees what it created |
+| GoFile | Nothing, or an account token | One download link per transfer; GoFile deletes files nobody downloads for a while |
+| BuzzHeavier | Nothing, or an account ID | Anonymous uploads expire after a few days; needs the file size in advance |
+| Pixeldrain | API key | |
+| Mega | Email + password | Via rclone; no two-factor accounts |
+| Telegram | A chat or channel the bot can post in | Needs the bot settings (Settings); files over 2 GB are posted as 2 GB parts `.001`, `.002`, … (join with `cat name.0* > name`) |
+| Internet Archive | S3 keys from archive.org/account/s3.php | Public; each transfer becomes an item |
+
+Google Drive links copied to another account and every file-host upload stream
+through the server (still without touching the disk).
+
+**Admin setup for "Sign in with Google":** create an OAuth client of type *Web
+application*, add the redirect URI shown in Settings, enable the Drive API and
+publish the consent screen, then paste the client ID and secret into Settings.
 
 ```
 source → TorrServer / HTTP / Mega → verify → rclone rcat → Google Drive
@@ -83,6 +104,8 @@ Locked out? On the server run `venv/bin/python app.py set-password <username>`
 | `sources.py` | Direct links, hosters, yt-dlp, Google Drive, Mega, rclone |
 | `resolvers/` | Hoster link resolvers |
 | `app.py` | Web server, login, job queue (one transfer at a time) |
+| `destinations.py` | Users' own destinations, Google sign-in, GoFile / BuzzHeavier / Pixeldrain uploads |
+| `tg.py` | Telegram uploads (streamed, split at 2 GB) |
 | `static/` | The page (HTML, CSS, JS) |
 | `deploy/` | systemd user services |
 | `nginx-drivestream.conf` | Optional public HTTPS under `/drive/` |
