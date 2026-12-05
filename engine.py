@@ -10,6 +10,7 @@ import base64
 import hashlib
 import http.client
 import json
+import os
 import re
 import secrets
 import socket
@@ -18,7 +19,7 @@ import threading
 import time
 
 TS_HOST, TS_PORT = "127.0.0.1", 8191
-TS_DB = "/home/ubuntu/torrserver/data/config.db"
+TS_DB = os.environ.get("TORRSERVER_DB", os.path.expanduser("~/torrserver/data/config.db"))
 
 READ_CHUNK = 1 << 20
 MAX_REPAIRS = 8          # re-fetches of one piece before giving up

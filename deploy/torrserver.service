@@ -1,0 +1,14 @@
+# Copy to ~/.config/systemd/user/ and run: systemctl --user enable --now torrserver
+[Unit]
+Description=TorrServer (streaming torrent engine for Drive Stream, localhost only)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/torrserver
+ExecStart=%h/torrserver/TorrServer --ip 127.0.0.1 --port 8191 --path %h/torrserver/data --logpath %h/torrserver/data/ts.log
+Restart=on-failure
+RestartSec=5
+MemoryMax=3G
+
+[Install]
+WantedBy=default.target

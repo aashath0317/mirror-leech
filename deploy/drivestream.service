@@ -1,0 +1,14 @@
+# Copy to ~/.config/systemd/user/ and run: systemctl --user enable --now drivestream
+[Unit]
+Description=Drive Stream web page (localhost only)
+After=torrserver.service
+Wants=torrserver.service
+
+[Service]
+WorkingDirectory=%h/drivestream
+ExecStart=%h/drivestream/venv/bin/python -u %h/drivestream/app.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
