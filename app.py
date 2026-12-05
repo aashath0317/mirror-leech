@@ -1,7 +1,9 @@
 """Drive Stream: a password-protected web page that streams downloads straight to Google Drive.
 
 Runs on 127.0.0.1 only. Reach it through an SSH tunnel or a reverse proxy
-(nginx) that adds HTTPS. Set the password with:  python3 app.py set-password
+(nginx) that adds HTTPS. Create the first admin (or reset any account's
+password) with:  python3 app.py set-password <username>
+Admins add and manage the other accounts on the page.
 """
 import base64
 import getpass
@@ -30,15 +32,20 @@ CONFIG_PATH = os.path.join(STATE, "config.json")
 JOBS_PATH = os.path.join(STATE, "jobs.json")
 LOG_DIR = os.path.join(STATE, "logs")
 TORRENT_DIR = os.path.join(STATE, "torrents")
+SESSIONS_PATH = os.path.join(STATE, "sessions.json")
 
 LISTEN = ("127.0.0.1", 8192)
-SESSION_TTL = 7 * 24 * 3600
+SESSION_TTL = 12 * 3600            # "Remember me" off: also ends when the browser closes
+REMEMBER_TTL = 30 * 24 * 3600     # "Remember me" on
 MAX_BODY = 12 * 1024 * 1024
 LOGIN_WINDOW, LOGIN_MAX_FAILS = 15 * 60, 5
 IDLE_PROBE_TTL = 60 * 60     # drop links that were looked at but never queued
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 PROBE_ID = re.compile(r"^(?:[0-9a-f]{16}|[0-9a-f]{40})$")
 MAX_COOKIES = 1024 * 1024
+USER_NAME = re.compile(r"^[a-z0-9][a-z0-9_.-]{1,31}$")
+ROLES = ("admin", "user")
+MIN_PASSWORD = 8
 
 DEFAULT_CONFIG = {"remote": "gdrive:", "default_dest": "Torrents"}
 
@@ -79,16 +86,126 @@ def check_password(pw, stored):
         return False
 
 
-def set_password_cli():
-    pw = getpass.getpass("New password for Drive Stream: ")
-    if len(pw) < 10:
-        sys.exit("Use at least 10 characters.")
+def set_password_cli(name):
+    name = name.strip().lower()
+    if not USER_NAME.match(name):
+        sys.exit("Usernames are 2-32 characters: a-z, 0-9, dot, dash, underscore.")
+    users = Users(load_config())
+    new = users.get(name) is None
+    pw = getpass.getpass(f"New password for {name}: ")
+    if len(pw) < MIN_PASSWORD:
+        sys.exit(f"Use at least {MIN_PASSWORD} characters.")
     if getpass.getpass("Repeat it: ") != pw:
         sys.exit("The passwords do not match.")
-    cfg = load_config()
-    cfg["password_hash"] = hash_password(pw)
-    save_json(CONFIG_PATH, cfg)
-    print("Password saved. Restart the service to apply it (this signs everyone out):  systemctl --user restart drivestream")
+    if new:
+        users.create(name, pw, "admin", "")
+        print(f"Admin account {name} created.")
+    else:
+        users.update(name, None, password=pw, disabled=False)
+        print(f"Password for {name} changed.")
+    print("Restart the service to apply it:  systemctl --user restart drivestream")
+
+
+# ------------------------------------------------------------------- users
+
+class Users:
+    """Accounts, kept in config.json as {"users": {name: {hash, role, folder, disabled, created}}}.
+
+    role "admin" manages accounts and sees everyone's transfers; role "user" sees only their own.
+    A non-empty folder confines that user's uploads and folder browsing to it.
+    """
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.lock = threading.Lock()
+        self._dummy = None
+        if "users" not in cfg:
+            cfg["users"] = {}
+            if cfg.get("password_hash"):     # single-password setup from before accounts existed
+                cfg["users"]["admin"] = {"hash": cfg.pop("password_hash"), "role": "admin", "folder": "",
+                                         "disabled": False, "created": time.time()}
+            self._save()
+
+    def _save(self):
+        save_json(CONFIG_PATH, self.cfg)
+
+    def get(self, name):
+        u = self.cfg["users"].get(name or "")
+        return dict(u, name=name) if u else None
+
+    def first_admin(self):
+        return next((n for n, u in self.cfg["users"].items() if u["role"] == "admin"), None)
+
+    def check(self, name, pw):
+        """The account if name and password match and it is enabled, else None (same cost either way)."""
+        u = self.get(str(name).strip().lower())
+        if u is None:
+            if self._dummy is None:
+                self._dummy = hash_password(secrets.token_hex(8))
+            check_password(pw, self._dummy)
+            return None
+        return u if check_password(pw, u["hash"]) and not u.get("disabled") else None
+
+    def public(self):
+        return [{"name": n, "role": u["role"], "folder": u.get("folder", ""), "disabled": bool(u.get("disabled")),
+                 "created": u.get("created")} for n, u in sorted(self.cfg["users"].items())]
+
+    def _active_admins(self, users):
+        return [n for n, u in users.items() if u["role"] == "admin" and not u.get("disabled")]
+
+    def create(self, name, pw, role, folder):
+        name = str(name).strip().lower()
+        if not USER_NAME.match(name):
+            raise engine.StreamError("Usernames are 2-32 characters: a-z, 0-9, dot, dash, underscore.")
+        if role not in ROLES:
+            raise engine.StreamError("Unknown role.")
+        if len(pw) < MIN_PASSWORD:
+            raise engine.StreamError(f"Passwords need at least {MIN_PASSWORD} characters.")
+        with self.lock:
+            if name in self.cfg["users"]:
+                raise engine.StreamError("That username is taken.")
+            self.cfg["users"][name] = {"hash": hash_password(pw), "role": role, "folder": safe_folder(folder),
+                                       "disabled": False, "created": time.time()}
+            self._save()
+        return name
+
+    def update(self, name, actor, password=None, role=None, folder=None, disabled=None):
+        """Change an account. actor is the admin doing it (None from the command line)."""
+        with self.lock:
+            u = self.cfg["users"].get(name)
+            if u is None:
+                raise engine.StreamError("No such user.")
+            after = dict(u)
+            if role is not None:
+                if role not in ROLES:
+                    raise engine.StreamError("Unknown role.")
+                after["role"] = role
+            if disabled is not None:
+                after["disabled"] = bool(disabled)
+            if folder is not None:
+                after["folder"] = safe_folder(folder)
+            if password is not None:
+                if len(password) < MIN_PASSWORD:
+                    raise engine.StreamError(f"Passwords need at least {MIN_PASSWORD} characters.")
+                after["hash"] = hash_password(password)
+            if actor == name and ((u["role"] == "admin" and after["role"] != "admin") or after["disabled"]):
+                raise engine.StreamError("You can't remove your own admin access or disable yourself.")
+            if not self._active_admins(dict(self.cfg["users"], **{name: after})):
+                raise engine.StreamError("There must always be at least one enabled admin.")
+            self.cfg["users"][name] = after
+            self._save()
+
+    def delete(self, name, actor):
+        with self.lock:
+            if name not in self.cfg["users"]:
+                raise engine.StreamError("No such user.")
+            if name == actor:
+                raise engine.StreamError("You can't delete your own account.")
+            rest = {n: u for n, u in self.cfg["users"].items() if n != name}
+            if not self._active_admins(rest):
+                raise engine.StreamError("There must always be at least one enabled admin.")
+            del self.cfg["users"][name]
+            self._save()
 
 
 # ------------------------------------------------------------------- utils
@@ -107,8 +224,25 @@ def safe_part(s):
 
 
 def safe_folder(path):
-    parts = [p for p in path.replace("\\", "/").split("/") if p.strip()]
+    parts = [p for p in str(path).replace("\\", "/").split("/") if p.strip()]
     return "/".join(safe_part(p) for p in parts)
+
+
+def join_folder(root, path):
+    return "/".join(p for p in (root, path) if p)
+
+
+def strip_root(path, root):
+    """A path inside a user's folder, shown relative to it."""
+    if not root or path is None:
+        return path
+    if path == root:
+        return ""
+    return path[len(root) + 1:] if path.startswith(root + "/") else path
+
+
+def is_admin(user):
+    return user["role"] == "admin"
 
 
 # -------------------------------------------------------------------- jobs
@@ -116,8 +250,9 @@ def safe_folder(path):
 class Manager:
     """Links being looked at ("probes"), the job queue and the single worker."""
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, users):
         self.cfg = cfg
+        self.users = users
         self.ts = engine.TorrServer()
         self.lock = threading.RLock()
         self.wake = threading.Condition(self.lock)
@@ -140,8 +275,10 @@ class Manager:
                 self.jobs = json.load(fh)
         except (FileNotFoundError, ValueError):
             self.jobs = []
+        owner = self.users.first_admin()
         for j in self.jobs:
             j.setdefault("kind", "torrent")
+            j.setdefault("owner", owner)     # jobs from before accounts existed
             if j["status"] in ("queued", "running"):
                 j["status"] = "interrupted"
                 j["error"] = "The server restarted before this finished. Press Retry to run the rest."
@@ -160,39 +297,46 @@ class Manager:
                 "remotes": [r for r in sources.rclone_remotes() if r != self.cfg["remote"].split(":")[0]]}
 
     # probes
-    def _torrent_link(self, link):
+    def _torrent_probe(self, h, link, owner):
+        with self.lock:
+            p = self.probes.setdefault(h, {"id": h, "kind": "torrent", "link": link, "hash": h,
+                                           "created": time.time(), "layout": None, "owners": set()})
+            p["owners"].add(owner)
+        return p
+
+    def _torrent_link(self, link, owner):
         if HEX40.match(link.lower()):
             link = "magnet:?xt=urn:btih:" + link.lower()
         if link.startswith("magnet:?") and not re.search(r"xt=urn:btih:[0-9a-fA-F]{40}", link):
             raise engine.StreamError("Only magnet links with a 40-character hex info hash are supported.")
         h = self.ts.add(link)
-        with self.lock:
-            self.probes.setdefault(h, {"id": h, "kind": "torrent", "link": link, "hash": h,
-                                       "created": time.time(), "layout": None})
+        self._torrent_probe(h, link, owner)
         return h
 
-    def add_torrent_file(self, data):
+    def add_torrent_file(self, data, owner):
         h, raw = engine.info_from_torrent_file(data)
         layout = engine.Layout(raw)
         self.ts.upload(data)
         with open(os.path.join(TORRENT_DIR, h + ".torrent"), "wb") as fh:
             fh.write(data)
+        p = self._torrent_probe(h, None, owner)
         with self.lock:
-            p = self.probes.setdefault(h, {"id": h, "kind": "torrent", "link": None, "hash": h,
-                                           "created": time.time(), "layout": None})
             p["layout"] = p["layout"] or layout
         return h
 
-    def add(self, link, mode="auto"):
+    def add(self, link, mode, user):
         link = link.strip()
         if not link:
             raise engine.StreamError("Paste a link first.")
         kind = sources.detect(link, mode)
         if kind == "torrent":
-            return self._torrent_link(link)
+            return self._torrent_link(link, user["name"])
+        if kind == "rclone" and not is_admin(user):
+            # an rclone path can read anything on the server's remotes, including other users' folders
+            raise engine.StreamError("Only admins can copy from rclone paths.")
         pid = secrets.token_hex(8)
         probe = {"id": pid, "kind": kind, "link": link, "mode": mode, "created": time.time(),
-                 "state": "probing", "error": None, "result": None}
+                 "state": "probing", "error": None, "result": None, "owners": {user["name"]}}
         with self.lock:
             self.probes[pid] = probe
         threading.Thread(target=self._probe, args=(probe,), daemon=True).start()
@@ -220,6 +364,14 @@ class Manager:
             traceback.print_exc()
             probe["error"], probe["state"] = f"{type(e).__name__}: {e}", "error"
 
+    def _probe_for(self, pid, user):
+        """The probe if this user may see it (admins see all), else None."""
+        with self.lock:
+            p = self.probes.get(pid)
+        if p is not None and (user is None or is_admin(user) or user["name"] in p["owners"]):
+            return p
+        return None
+
     def _torrent_layout(self, h):
         with self.lock:
             p = self.probes.get(h)
@@ -238,10 +390,9 @@ class Manager:
             p["layout"].attach_ts_ids(stats)
         return p["layout"], st
 
-    def _probe_files(self, pid):
-        """(kind, name, files with private data, extra) for a ready probe, else None."""
-        with self.lock:
-            p = self.probes.get(pid)
+    def _probe_files(self, pid, user):
+        """(probe, name, files with private data, extra) for a ready probe, else None."""
+        p = self._probe_for(pid, user)
         if p is None:
             raise engine.StreamError("That link is no longer loaded; add it again.")
         if p["kind"] == "torrent":
@@ -256,14 +407,13 @@ class Manager:
         r = p["result"]
         return p, r["name"], r["files"], {k: v for k, v in r.items() if k not in ("name", "files")}
 
-    def meta(self, pid):
-        with self.lock:
-            p = self.probes.get(pid)
+    def meta(self, pid, user):
+        p = self._probe_for(pid, user)
         if p is None:
             raise engine.StreamError("That link is no longer loaded; add it again.")
         if p["kind"] != "torrent" and p["state"] == "error":
             return {"ready": False, "error": p["error"], "kind": p["kind"]}
-        got = self._probe_files(pid)
+        got = self._probe_files(pid, user)
         if got is None:
             out = {"ready": False, "kind": p["kind"]}
             if p["kind"] == "torrent":
@@ -277,17 +427,21 @@ class Manager:
                 "total": sum(known), "unknown_sizes": len(known) < len(files),
                 "qualities": extra.get("qualities"), "folder": bool(extra.get("folder")) or len(files) > 1}
 
-    def discard(self, pid):
+    def discard(self, pid, user):
         with self.lock:
-            if any(j.get("probe") == pid and j["status"] in ("queued", "running") for j in self.jobs):
+            p = self._probe_for(pid, user)
+            if p is None or any(j.get("probe") == pid and j["status"] in ("queued", "running") for j in self.jobs):
                 return
-            p = self.probes.pop(pid, None)
-        if p is not None and p["kind"] == "torrent":
+            p["owners"].discard(user["name"])
+            if p["owners"] and not is_admin(user):
+                return                  # someone else added the same torrent and is still looking at it
+            self.probes.pop(pid, None)
+        if p["kind"] == "torrent":
             self.ts.rem(pid)
 
     # jobs
-    def create_job(self, pid, ids, dest, quality=None):
-        got = self._probe_files(pid)
+    def create_job(self, pid, ids, dest, quality, user):
+        got = self._probe_files(pid, user)
         if got is None:
             raise engine.StreamError("The file list is not ready yet.")
         p, name, files, extra = got
@@ -295,7 +449,7 @@ class Manager:
         chosen = [by_id[i] for i in ids if i in by_id]
         if not chosen:
             raise engine.StreamError("Pick at least one file.")
-        dest = safe_folder(dest)
+        dest = join_folder(user.get("folder", ""), safe_folder(dest))
         in_folder = bool(extra.get("folder")) or len(files) > 1
         base = (dest + "/" if dest else "") + (safe_part(name) + "/" if in_folder else "")
         jfiles = []
@@ -310,7 +464,8 @@ class Manager:
             for f in jfiles:      # yt-dlp picks the file name and extension itself
                 f["remote_dir"] = base.rstrip("/") or ""
         with self.lock:
-            job = {"id": secrets.token_hex(6), "kind": p["kind"], "probe": pid, "hash": p.get("hash"),
+            job = {"id": secrets.token_hex(6), "owner": user["name"], "kind": p["kind"], "probe": pid,
+                   "hash": p.get("hash"),
                    "name": name, "link": p["link"], "mode": p.get("mode", "auto"), "dest": dest,
                    "quality": quality if p["kind"] == "ytdlp" else None,
                    "status": "queued", "created": time.time(), "started": None, "finished": None,
@@ -320,15 +475,15 @@ class Manager:
             self.wake.notify_all()
         return job["id"]
 
-    def _find(self, jid):
+    def _find(self, jid, user):
         for j in self.jobs:
-            if j["id"] == jid:
+            if j["id"] == jid and (is_admin(user) or j.get("owner") == user["name"]):
                 return j
         raise engine.StreamError("No such job.")
 
-    def cancel(self, jid):
+    def cancel(self, jid, user):
         with self.lock:
-            j = self._find(jid)
+            j = self._find(jid, user)
             if j["status"] == "queued":
                 j["status"] = "cancelled"
                 j["finished"] = time.time()
@@ -341,10 +496,10 @@ class Manager:
                 if self.current and self.current[0] is j:
                     self.current[1].abort()
 
-    def retry(self, jid):
-        """Queue the unfinished files of a job again."""
+    def retry(self, jid, user):
+        """Queue the unfinished files of a job again (it stays the original owner's job)."""
         with self.lock:
-            j = self._find(jid)
+            j = self._find(jid, user)
             if j["status"] in ("queued", "running"):
                 raise engine.StreamError("That job is still active.")
             todo = [f for f in j["files"] if f["status"] != "done"]
@@ -355,14 +510,14 @@ class Manager:
             tpath = os.path.join(TORRENT_DIR, j["hash"] + ".torrent")
             if os.path.exists(tpath):
                 with open(tpath, "rb") as fh:
-                    self.add_torrent_file(fh.read())
+                    self.add_torrent_file(fh.read(), j["owner"])
             else:
-                self._torrent_link(j["link"] or j["hash"])
+                self._torrent_link(j["link"] or j["hash"], j["owner"])
         keep = ("id", "path", "remote", "length", "data", "remote_dir")
         files = [{k: f[k] for k in keep if k in f} |
                  {"status": "queued", "done": 0, "repaired": 0, "error": None, "md5": None} for f in todo]
         with self.lock:
-            job = {k: j.get(k) for k in ("kind", "probe", "hash", "name", "link", "mode", "dest", "quality")}
+            job = {k: j.get(k) for k in ("owner", "kind", "probe", "hash", "name", "link", "mode", "dest", "quality")}
             job.update(id=secrets.token_hex(6), status="queued", created=time.time(), started=None,
                        finished=None, error=None, files=files, retry_of=jid)
             job["kind"] = kind
@@ -371,9 +526,9 @@ class Manager:
             self.wake.notify_all()
         return job["id"]
 
-    def remove(self, jid):
+    def remove(self, jid, user):
         with self.lock:
-            j = self._find(jid)
+            j = self._find(jid, user)
             if j["status"] in ("queued", "running"):
                 raise engine.StreamError("Cancel the job first.")
             self.jobs.remove(j)
@@ -453,9 +608,8 @@ class Manager:
                     break
                 if time.time() > deadline:
                     raise engine.StreamError("Timed out waiting for the torrent's metadata.")
+                self._torrent_probe(h, job["link"], job.get("owner"))
                 with self.lock:
-                    self.probes.setdefault(h, {"id": h, "kind": "torrent", "link": job["link"], "hash": h,
-                                               "created": time.time(), "layout": None})
                     job["probe"] = h
                 layout, _ = self._torrent_layout(h)
                 if layout is None:
@@ -529,13 +683,21 @@ class Manager:
                 if p["kind"] == "torrent":
                     self.ts.rem(p["id"])
 
-    def snapshot(self):
+    def snapshot(self, user=None):
+        """Jobs as the page sees them: admins get everyone's, users their own, with paths inside their folder."""
+        root = "" if user is None or is_admin(user) else user.get("folder", "")
         with self.lock:
             cur = self.current
             out = []
             for j in reversed(self.jobs):
+                if user is not None and not is_admin(user) and j.get("owner") != user["name"]:
+                    continue
                 d = {k: v for k, v in j.items() if k not in ("link", "cancel", "probe")}
-                d["files"] = [{k: v for k, v in f.items() if k != "data"} for f in j["files"]]
+                d["files"] = [{k: v for k, v in f.items() if k not in ("data", "remote_dir")} for f in j["files"]]
+                if root:
+                    d["dest"] = strip_root(d["dest"], root)
+                    for f in d["files"]:
+                        f["remote"] = strip_root(f["remote"], root)
                 if cur and cur[0] is j:
                     tr = cur[1]
                     for f in d["files"]:
@@ -566,30 +728,52 @@ class Manager:
 # ---------------------------------------------------------------- sessions
 
 class Sessions:
+    """Signed-in browsers. Saved to disk (only a hash of each token) so a restart doesn't sign anyone out."""
+
     def __init__(self):
         self.lock = threading.Lock()
-        self.tokens = {}
         self.fails = {}
+        try:
+            with open(SESSIONS_PATH) as fh:
+                self.tokens = {k: v for k, v in json.load(fh).items() if v["exp"] > time.time()}
+        except (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError):
+            self.tokens = {}
 
-    def new(self):
+    @staticmethod
+    def _key(tok):
+        return hashlib.sha256((tok or "").encode()).hexdigest()
+
+    def _save(self):
+        now = time.time()
+        self.tokens = {k: v for k, v in self.tokens.items() if v["exp"] > now}
+        save_json(SESSIONS_PATH, self.tokens)
+
+    def new(self, user, remember):
         tok = secrets.token_urlsafe(32)
         with self.lock:
-            self.tokens[tok] = time.time() + SESSION_TTL
+            self.tokens[self._key(tok)] = {"user": user, "exp": time.time() + (REMEMBER_TTL if remember else SESSION_TTL)}
+            self._save()
         return tok
 
-    def valid(self, tok):
+    def user(self, tok):
+        """The username a session token belongs to, or None."""
+        if not tok:
+            return None
         with self.lock:
-            exp = self.tokens.get(tok or "")
-            if exp is None:
-                return False
-            if exp < time.time():
-                del self.tokens[tok]
-                return False
-            return True
+            s = self.tokens.get(self._key(tok))
+            return s["user"] if s and s["exp"] > time.time() else None
 
     def drop(self, tok):
         with self.lock:
-            self.tokens.pop(tok or "", None)
+            if self.tokens.pop(self._key(tok), None):
+                self._save()
+
+    def drop_user(self, user, keep=None):
+        """Sign a user out everywhere (except the session `keep`)."""
+        k = self._key(keep) if keep else None
+        with self.lock:
+            self.tokens = {t: v for t, v in self.tokens.items() if v["user"] != user or t == k}
+            self._save()
 
     def locked_for(self, ip):
         now = time.time()
@@ -673,8 +857,11 @@ class Handler(BaseHTTPRequestHandler):
             raise engine.StreamError("Bad request.")
         return data
 
-    def authed(self):
-        return self.server.sessions.valid(self.cookie(self.server.cookie_name))
+    def current_user(self):
+        """The signed-in, enabled account for this request, or None."""
+        name = self.server.sessions.user(self.cookie(self.server.cookie_name))
+        u = self.server.users.get(name)
+        return u if u and not u.get("disabled") else None
 
     # routing
     def do_HEAD(self):
@@ -687,25 +874,42 @@ class Handler(BaseHTTPRequestHandler):
             path = "/index.html"
         if not path.startswith("/api/"):
             return self.static(path)
-        if not self.authed():
+        user = self.current_user()
+        if user is None:
             return self.error(401, "Please sign in.")
         q = urllib.parse.parse_qs(url.query)
         m = self.server.manager
+        root = "" if is_admin(user) else user.get("folder", "")
         try:
             if path == "/api/me":
-                return self.send(200, {"remote": m.cfg["remote"], "default_dest": m.cfg["default_dest"]})
+                return self.send(200, {"user": user["name"], "role": user["role"], "folder": root,
+                                       "default_dest": m.cfg["default_dest"]})
             if path == "/api/meta":
                 pid = (q.get("id") or [""])[0].lower()
                 if not PROBE_ID.match(pid):
                     return self.error(400, "Bad id.")
-                return self.send(200, m.meta(pid))
+                return self.send(200, m.meta(pid, user))
             if path == "/api/capabilities":
-                return self.send(200, m.capabilities())
+                caps = m.capabilities()
+                if not is_admin(user):
+                    caps["remotes"] = []
+                return self.send(200, caps)
             if path == "/api/jobs":
-                return self.send(200, {"jobs": m.snapshot()})
+                return self.send(200, {"jobs": m.snapshot(user)})
             if path == "/api/dirs":
                 folder = safe_folder((q.get("path") or [""])[0])
-                return self.send(200, {"path": folder, "dirs": engine.list_dirs(m.cfg["remote"], folder)})
+                try:
+                    dirs = engine.list_dirs(m.cfg["remote"], join_folder(root, folder))
+                except engine.StreamError:
+                    if root and not folder:
+                        dirs = []           # the user's folder is created by their first upload
+                    else:
+                        raise
+                return self.send(200, {"path": folder, "dirs": dirs})
+            if path == "/api/users":
+                if not is_admin(user):
+                    return self.error(403, "Only admins can manage users.")
+                return self.send(200, {"users": self.server.users.public()})
         except engine.StreamError as e:
             return self.error(400, str(e))
         except Exception as e:
@@ -727,9 +931,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/logout":
             self.server.sessions.drop(self.cookie(self.server.cookie_name))
             return self.send(200, {"ok": True}, headers={"Set-Cookie": self.session_cookie("", 0)})
-        if not self.authed():
+        user = self.current_user()
+        if user is None:
             return self.error(401, "Please sign in.")
         m = self.server.manager
+        users = self.server.users
         try:
             if path == "/api/add":
                 if data.get("torrent_b64"):
@@ -737,13 +943,13 @@ class Handler(BaseHTTPRequestHandler):
                         raw = base64.b64decode(data["torrent_b64"], validate=True)
                     except ValueError:
                         return self.error(400, "That file could not be read.")
-                    return self.send(200, {"id": m.add_torrent_file(raw)})
+                    return self.send(200, {"id": m.add_torrent_file(raw, user["name"])})
                 mode = data.get("mode") if data.get("mode") in ("auto", "direct", "ytdlp") else "auto"
-                return self.send(200, {"id": m.add(str(data.get("link", "")), mode)})
+                return self.send(200, {"id": m.add(str(data.get("link", "")), mode, user)})
             if path == "/api/discard":
                 pid = str(data.get("id", "")).lower()
                 if PROBE_ID.match(pid):
-                    m.discard(pid)
+                    m.discard(pid, user)
                 return self.send(200, {"ok": True})
             if path == "/api/jobs":
                 pid = str(data.get("id", "")).lower()
@@ -751,7 +957,26 @@ class Handler(BaseHTTPRequestHandler):
                     return self.error(400, "Bad id.")
                 ids = [i for i in data.get("file_ids", []) if isinstance(i, int)]
                 quality = data.get("quality") if isinstance(data.get("quality"), str) else None
-                return self.send(200, {"id": m.create_job(pid, ids, str(data.get("dest", "")), quality)})
+                return self.send(200, {"id": m.create_job(pid, ids, str(data.get("dest", "")), quality, user)})
+            if path == "/api/jobs/cancel":
+                m.cancel(str(data.get("id", "")), user)
+                return self.send(200, {"ok": True})
+            if path == "/api/jobs/retry":
+                return self.send(200, {"id": m.retry(str(data.get("id", "")), user)})
+            if path == "/api/jobs/remove":
+                m.remove(str(data.get("id", "")), user)
+                return self.send(200, {"ok": True})
+            if path == "/api/password":
+                if not check_password(str(data.get("current", "")), user["hash"]):
+                    return self.error(400, "Your current password is wrong.")
+                users.update(user["name"], user["name"], password=str(data.get("new", "")))
+                self.server.sessions.drop_user(user["name"], keep=self.cookie(self.server.cookie_name))
+                return self.send(200, {"ok": True})
+            if not is_admin(user):
+                if path in ("/api/cookies",) or path.startswith("/api/users"):
+                    return self.error(403, "Only admins can do that.")
+                return self.error(404, "Not found.")
+            # ---- admin only below
             if path == "/api/cookies":
                 if data.get("clear"):
                     try:
@@ -769,13 +994,27 @@ class Handler(BaseHTTPRequestHandler):
                 with os.fdopen(fd, "wb") as fh:
                     fh.write(raw)
                 return self.send(200, {"ok": True})
-            if path == "/api/jobs/cancel":
-                m.cancel(str(data.get("id", "")))
+            if path == "/api/users/create":
+                role = data.get("role") if data.get("role") in ROLES else "user"
+                name = users.create(str(data.get("name", "")), str(data.get("password", "")), role,
+                                    str(data.get("folder", "")))
+                return self.send(200, {"name": name})
+            if path == "/api/users/update":
+                name = str(data.get("name", ""))
+                pw = data.get("password")
+                users.update(name, user["name"],
+                             password=str(pw) if pw else None,
+                             role=data.get("role") if "role" in data else None,
+                             folder=str(data["folder"]) if "folder" in data else None,
+                             disabled=bool(data["disabled"]) if "disabled" in data else None)
+                if pw or data.get("disabled"):
+                    # a reset password or a disabled account signs that user out everywhere
+                    self.server.sessions.drop_user(name, keep=self.cookie(self.server.cookie_name))
                 return self.send(200, {"ok": True})
-            if path == "/api/jobs/retry":
-                return self.send(200, {"id": m.retry(str(data.get("id", "")))})
-            if path == "/api/jobs/remove":
-                m.remove(str(data.get("id", "")))
+            if path == "/api/users/delete":
+                name = str(data.get("name", ""))
+                users.delete(name, user["name"])
+                self.server.sessions.drop_user(name)
                 return self.send(200, {"ok": True})
         except engine.StreamError as e:
             return self.error(400, str(e))
@@ -785,12 +1024,15 @@ class Handler(BaseHTTPRequestHandler):
         return self.error(404, "Not found.")
 
     def session_cookie(self, value, max_age):
+        """max_age None: a browser-session cookie, gone when the browser closes."""
         flags = "; Secure" if self.secure() else ""
+        if max_age is not None:
+            flags = f"; Max-Age={max_age}" + flags
         # Behind nginx at a sub-path (e.g. /drive/) the cookie must stay inside it, so it never
         # reaches the other site on the same domain.
         prefix = self.headers.get("X-Forwarded-Prefix", "")
         path = prefix.rstrip("/") + "/" if re.fullmatch(r"(/[A-Za-z0-9_-]+)+/?", prefix) else "/"
-        return f"{self.server.cookie_name}={value}; Path={path}; Max-Age={max_age}; HttpOnly; SameSite=Strict{flags}"
+        return f"{self.server.cookie_name}={value}; Path={path}; HttpOnly; SameSite=Strict{flags}"
 
     def login(self, data):
         ip = self.client_ip()
@@ -798,15 +1040,17 @@ class Handler(BaseHTTPRequestHandler):
         wait = s.locked_for(ip)
         if wait:
             return self.error(429, f"Too many wrong passwords. Try again in {wait // 60 + 1} minute(s).")
-        stored = self.server.manager.cfg.get("password_hash")
-        if not stored:
-            return self.error(503, "No password is set yet. On the server run: python3 ~/drivestream/app.py set-password")
-        if not check_password(str(data.get("password", "")), stored):
+        if not self.server.users.cfg["users"]:
+            return self.error(503, "No accounts yet. On the server run: python3 ~/drivestream/app.py set-password <username>")
+        u = self.server.users.check(str(data.get("username", "")), str(data.get("password", "")))
+        if u is None:
             s.failed(ip)
             time.sleep(1)
-            return self.error(401, "Wrong password.")
+            return self.error(401, "Wrong username or password.")
         s.cleared(ip)
-        return self.send(200, {"ok": True}, headers={"Set-Cookie": self.session_cookie(s.new(), SESSION_TTL)})
+        remember = bool(data.get("remember"))
+        cookie = self.session_cookie(s.new(u["name"], remember), REMEMBER_TTL if remember else None)
+        return self.send(200, {"ok": True}, headers={"Set-Cookie": cookie})
 
     def static(self, path):
         name = os.path.normpath(path.lstrip("/"))
@@ -821,19 +1065,20 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    if sys.argv[1:] == ["set-password"]:
-        return set_password_cli()
+    if sys.argv[1:2] == ["set-password"]:
+        if len(sys.argv) != 3:
+            sys.exit("usage: app.py set-password <username>   (creates an admin account if it doesn't exist)")
+        return set_password_cli(sys.argv[2])
     os.makedirs(STATE, exist_ok=True)
     cfg = load_config()
     srv = ThreadingHTTPServer(LISTEN, Handler)
     srv.daemon_threads = True
-    srv.manager = Manager(cfg)
+    srv.users = Users(cfg)
+    srv.manager = Manager(cfg, srv.users)
     srv.sessions = Sessions()
     srv.cookie_name = "ds_session"
-    print(f"Drive Stream on http://{LISTEN[0]}:{LISTEN[1]}  (password {'set' if cfg.get('password_hash') else 'NOT set'})",
-          flush=True)
+    print(f"Drive Stream on http://{LISTEN[0]}:{LISTEN[1]}  ({len(cfg['users'])} account(s))", flush=True)
     srv.serve_forever()
-
 
 if __name__ == "__main__":
     main()

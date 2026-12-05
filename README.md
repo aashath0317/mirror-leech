@@ -1,6 +1,6 @@
 # Drive Stream
 
-A password-protected web page that streams downloads straight to Google Drive
+A web page with user accounts that streams downloads straight to Google Drive
 without storing them on the server, so files larger than the server's disk work.
 
 | Source | How it's handled |
@@ -46,7 +46,7 @@ sudo loginctl enable-linger "$USER"
 systemctl --user daemon-reload
 systemctl --user enable --now torrserver
 
-venv/bin/python app.py set-password
+venv/bin/python app.py set-password <username>   # creates your admin account
 systemctl --user enable --now drivestream
 ```
 
@@ -56,6 +56,24 @@ and restart: `systemctl --user restart drivestream`.
 
 If TorrServer's data folder isn't `~/torrserver/data`, set
 `TORRSERVER_DB=/path/to/config.db` in the drivestream service.
+
+## Users
+
+Sign in as an admin and open **Users** to add accounts.
+
+| Role | Can |
+|---|---|
+| Admin | Everything: manage users, see and cancel everyone's transfers, rclone sources, YouTube cookies |
+| User | Add downloads and manage only their own transfers |
+
+Give a user a **Drive folder** (for example `Users/sam`) to keep all their uploads
+inside it; leave it empty for the whole Drive. Everyone can change their own
+password. Resetting a password, disabling or deleting an account signs that user
+out everywhere. **Remember me** keeps a browser signed in for 30 days (across
+restarts); without it the session ends when the browser closes.
+
+Locked out? On the server run `venv/bin/python app.py set-password <username>`
+(it re-enables the account), then `systemctl --user restart drivestream`.
 
 ## Files
 
@@ -68,7 +86,7 @@ If TorrServer's data folder isn't `~/torrserver/data`, set
 | `static/` | The page (HTML, CSS, JS) |
 | `deploy/` | systemd user services |
 | `nginx-drivestream.conf` | Optional public HTTPS under `/drive/` |
-| `state/` | Created at runtime: config, password hash, jobs, logs, cookies (never commit) |
+| `state/` | Created at runtime: config and accounts, sessions, jobs, logs, cookies (never commit) |
 
 ## Opening the page
 
@@ -84,8 +102,8 @@ site, run `sudo nginx -t && sudo systemctl reload nginx`, and open
 ## Everyday commands
 
 ```bash
-venv/bin/python app.py set-password             # set or change the password
-systemctl --user restart drivestream            # apply a new password
+venv/bin/python app.py set-password <username>  # create an admin / reset a password
+systemctl --user restart drivestream            # apply it
 systemctl --user status drivestream torrserver  # are they running?
 journalctl --user -u drivestream -f             # live log
 venv/bin/pip install -U yt-dlp                  # when a video site stops working

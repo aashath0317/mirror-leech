@@ -274,3 +274,32 @@ select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-s
   .inline-select select { flex: 1; }
   #add-btn { width: 100%; }
 }
+
+/* accounts */
+.top-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.who { font-weight: 600; font-size: 14px; margin-right: 4px; display: inline-flex; align-items: center; gap: 6px; }
+.role {
+  border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 650;
+  background: var(--accent-soft); color: var(--accent); text-transform: uppercase; letter-spacing: .02em;
+}
+.remember { margin-top: 2px; }
+.small-text { font-size: 13px; }
+.sub { font-size: 15px; margin-top: 4px; }
+.okmsg { background: var(--ok-soft); color: var(--ok); border-radius: 8px; padding: 9px 12px; font-size: 14px; }
+.grid-form { display: grid; gap: 10px; }
+.grid-form label { display: grid; gap: 5px; }
+.grid-form.two { grid-template-columns: 1fr 1fr; align-items: end; }
+.grid-form select { width: 100%; }
+.users { border: 1px solid var(--line); border-radius: 8px; }
+.user {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 10px 12px; border-bottom: 1px solid var(--line);
+}
+.user:last-child { border-bottom: 0; }
+.user-main { flex: 1; min-width: 180px; }
+.user-main .pill { margin-left: 4px; }
+.user-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+@media (max-width: 560px) {
+  .grid-form.two { grid-template-columns: 1fr; }
+  .top { flex-wrap: wrap; gap: 8px; }
+}

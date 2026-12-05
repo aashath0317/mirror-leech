@@ -10,6 +10,7 @@ const state = {
   open: new Set(),     // job ids whose file list is expanded
   speed: {},           // job id -> {t, bytes, rate}
   timer: null,
+  me: null,            // {user, role, folder, default_dest}
 };
 
 // ------------------------------------------------------------------ helpers
@@ -78,15 +79,24 @@ async function api(method, path, body) {
 
 function signedOut() {
   clearTimeout(state.timer);
+  state.me = null;
   $("app").hidden = true;
   $("login").hidden = false;
-  $("pw").focus();
+  ($("username").value ? $("pw") : $("username")).focus();
 }
+
+const isAdmin = () => state.me && state.me.role === "admin";
+const rootLabel = () => (state.me && state.me.folder ? "Your folder" : "My Drive");
 
 async function signedIn() {
   const me = await api("GET", "api/me");
+  state.me = me;
   $("login").hidden = true;
   $("app").hidden = false;
+  $("who").replaceChildren(me.user, isAdmin() ? el("span", { class: "role", text: "admin" }) : "");
+  $("pw-user").value = me.user;
+  $("users-btn").hidden = $("cookies-card").hidden = !isAdmin();
+  $("users-card").hidden = $("account-card").hidden = true;
   if (!$("dest").value) $("dest").value = me.default_dest || "";
   loadCapabilities();
   poll();
@@ -98,7 +108,8 @@ $("login-form").addEventListener("submit", async (e) => {
   btn.disabled = true;
   show($("login-error"));
   try {
-    await api("POST", "api/login", { password: $("pw").value });
+    await api("POST", "api/login", { username: $("username").value.trim(), password: $("pw").value,
+      remember: $("remember").checked });
     $("pw").value = "";
     await signedIn();
   } catch (err) {
@@ -321,7 +332,7 @@ async function browse(path) {
   }
   const parts = res.path ? res.path.split("/") : [];
   const crumbs = el("div", { class: "crumbs" },
-    el("button", { type: "button", text: "My Drive", onclick: () => browse("") }));
+    el("button", { type: "button", text: rootLabel(), onclick: () => browse("") }));
   parts.forEach((p, i) => {
     crumbs.append(el("span", { class: "sep", text: "/" }),
       el("button", { type: "button", text: p, onclick: () => browse(parts.slice(0, i + 1).join("/")) }));
@@ -422,7 +433,7 @@ function renderJob(j) {
     el("div", { class: "job-head" },
       el("div", { class: "job-title" },
         el("h3", {}, el("span", { class: "kind", text: KIND[j.kind || "torrent"] || j.kind }), j.name, " ", el("span", { class: `pill ${j.status}`, text: status === "cancelling" ? "Cancelling" : LABEL[j.status] || j.status })),
-        el("div", { class: "muted", text: `→ ${j.dest || "My Drive"}` })),
+        el("div", { class: "muted", text: `→ ${j.dest || rootLabel()}` + (isAdmin() && j.owner ? ` · by ${j.owner}` : "") })),
       actions),
     el("div", { class: `bar ${j.status}` }, fill),
     stats,
@@ -474,6 +485,7 @@ async function loadCapabilities() {
   show($("cap-note"), missing.length
     ? `Not installed yet: ${missing.join(", ")}. Torrents, direct links, Google Drive and rclone paths work now.`
     : (!c.ffmpeg ? "ffmpeg isn't installed, so best-quality YouTube (separate video + audio) can't be merged yet." : ""));
+  if (!isAdmin()) return;
   $("cookies-state").textContent = c.cookies ? "Cookies uploaded." : "No cookies uploaded.";
   $("cookies-clear").hidden = !c.cookies;
 }
@@ -494,6 +506,109 @@ $("cookies-file").addEventListener("change", async () => {
 $("cookies-clear").addEventListener("click", async () => {
   await api("POST", "api/cookies", { clear: true }).catch(() => {});
   loadCapabilities();
+});
+
+// ---------------------------------------------------------- account, users
+
+for (const b of document.querySelectorAll("[data-close]")) {
+  b.addEventListener("click", () => { $(b.dataset.close).hidden = true; });
+}
+
+function openCard(id) {
+  const card = $(id);
+  card.hidden = !card.hidden;
+  if (!card.hidden) card.scrollIntoView({ behavior: "smooth", block: "start" });
+  return !card.hidden;
+}
+
+$("account-btn").addEventListener("click", () => {
+  show($("pw-error")); show($("pw-ok"));
+  if (openCard("account-card")) $("pw-cur").focus();
+});
+
+$("pw-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  show($("pw-error")); show($("pw-ok"));
+  if ($("pw-new").value !== $("pw-new2").value) return show($("pw-error"), "The new passwords don't match.");
+  try {
+    await api("POST", "api/password", { current: $("pw-cur").value, new: $("pw-new").value });
+    $("pw-form").reset();
+    $("pw-user").value = state.me.user;
+    show($("pw-ok"), "Password changed.");
+  } catch (err) {
+    show($("pw-error"), err.message);
+  }
+});
+
+$("users-btn").addEventListener("click", () => {
+  show($("users-error"));
+  if (openCard("users-card")) loadUsers();
+});
+
+async function userAction(path, body, confirmText) {
+  if (confirmText && !confirm(confirmText)) return;
+  show($("users-error"));
+  try {
+    await api("POST", `api/users/${path}`, body);
+  } catch (err) {
+    show($("users-error"), err.message);
+  }
+  loadUsers();
+}
+
+function renderUser(u) {
+  const self = u.name === state.me.user;
+  const actions = el("div", { class: "user-actions" },
+    el("button", { type: "button", class: "small", text: "Reset password", onclick: () => {
+      const pw = prompt(`New password for ${u.name} (at least 8 characters):`);
+      if (pw) userAction("update", { name: u.name, password: pw });
+    } }),
+    el("button", { type: "button", class: "small", text: "Folder", onclick: () => {
+      const f = prompt(`Google Drive folder for ${u.name}. Leave empty for the whole Drive.`, u.folder || "");
+      if (f !== null) userAction("update", { name: u.name, folder: f });
+    } }),
+    self ? null : el("button", { type: "button", class: "small", text: u.role === "admin" ? "Make user" : "Make admin",
+      onclick: () => userAction("update", { name: u.name, role: u.role === "admin" ? "user" : "admin" }) }),
+    self ? null : el("button", { type: "button", class: "small", text: u.disabled ? "Enable" : "Disable",
+      onclick: () => userAction("update", { name: u.name, disabled: !u.disabled }) }),
+    self ? null : el("button", { type: "button", class: "small danger", text: "Delete",
+      onclick: () => userAction("delete", { name: u.name },
+        `Delete ${u.name}? Their transfers stay in the list; files already on Drive are kept.`) }));
+  return el("div", { class: "user" },
+    el("div", { class: "user-main" },
+      el("b", { text: u.name }), self ? el("span", { class: "muted", text: " (you)" }) : "",
+      " ", el("span", { class: `pill ${u.role === "admin" ? "running" : "queued"}`, text: u.role === "admin" ? "Admin" : "User" }),
+      u.disabled ? el("span", { class: "pill failed", text: "Disabled" }) : "",
+      el("div", { class: "muted small-text", text: u.folder ? `Folder: ${u.folder}` : "Whole Drive" })),
+    actions);
+}
+
+async function loadUsers() {
+  try {
+    const { users } = await api("GET", "api/users");
+    $("users-list").replaceChildren(...users.map(renderUser));
+  } catch (err) {
+    show($("users-error"), err.message);
+  }
+}
+
+$("nu-role").addEventListener("change", () => {
+  if ($("nu-role").value === "admin") $("nu-folder").value = "";
+  $("nu-folder").disabled = $("nu-role").value === "admin";
+});
+
+$("user-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  show($("users-error"));
+  try {
+    await api("POST", "api/users/create", { name: $("nu-name").value.trim(), password: $("nu-pw").value,
+      role: $("nu-role").value, folder: $("nu-folder").value.trim() });
+    $("user-form").reset();
+    $("nu-folder").disabled = false;
+  } catch (err) {
+    show($("users-error"), err.message);
+  }
+  loadUsers();
 });
 
 // --------------------------------------------------------------------- boot

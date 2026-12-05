@@ -15,8 +15,11 @@
   <form id="login-form" class="card login-card">
     <div class="brand"><img src="icon.svg" alt="" width="28" height="28"> Drive Stream</div>
     <p class="muted">Stream torrents straight to Google Drive.</p>
+    <label for="username">Username</label>
+    <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
     <label for="pw">Password</label>
-    <input id="pw" type="password" autocomplete="current-password" required>
+    <input id="pw" name="password" type="password" autocomplete="current-password" required>
+    <label class="check remember"><input type="checkbox" id="remember" checked> Remember me for 30 days</label>
     <button class="primary" type="submit" id="login-btn">Sign in</button>
     <p id="login-error" class="error" hidden></p>
   </form>
@@ -25,10 +28,53 @@
 <div id="app" hidden>
   <header class="top">
     <div class="brand"><img src="icon.svg" alt="" width="24" height="24"> Drive Stream</div>
-    <button id="logout" class="ghost" type="button">Sign out</button>
+    <div class="top-actions">
+      <span id="who" class="who"></span>
+      <button id="users-btn" class="ghost" type="button" hidden>Users</button>
+      <button id="account-btn" class="ghost" type="button">Password</button>
+      <button id="logout" class="ghost" type="button">Sign out</button>
+    </div>
   </header>
 
   <main>
+    <section class="card" id="account-card" hidden>
+      <div class="sec-head">
+        <h2>Change your password</h2>
+        <button class="ghost small" type="button" data-close="account-card">Close</button>
+      </div>
+      <form id="pw-form" class="grid-form">
+        <input type="text" autocomplete="username" id="pw-user" hidden>
+        <label>Current password <input id="pw-cur" type="password" autocomplete="current-password" required></label>
+        <label>New password <input id="pw-new" type="password" autocomplete="new-password" minlength="8" required></label>
+        <label>Repeat new password <input id="pw-new2" type="password" autocomplete="new-password" minlength="8" required></label>
+        <div class="row"><button class="primary" type="submit">Change password</button>
+          <span class="muted small-text">Other browsers signed in as you are signed out.</span></div>
+      </form>
+      <p id="pw-error" class="error" hidden></p>
+      <p id="pw-ok" class="okmsg" hidden></p>
+    </section>
+
+    <section class="card" id="users-card" hidden>
+      <div class="sec-head">
+        <h2>Users</h2>
+        <button class="ghost small" type="button" data-close="users-card">Close</button>
+      </div>
+      <p class="muted small-text">Admins manage users and see every transfer. Users see only their own transfers.
+        A user with a folder can only upload inside that Google Drive folder.</p>
+      <div id="users-list" class="users"></div>
+      <h3 class="sub">Add a user</h3>
+      <form id="user-form" class="grid-form two">
+        <label>Username <input id="nu-name" autocomplete="off" autocapitalize="none" spellcheck="false" required
+          pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{1,31}" title="2-32 characters: letters, numbers, dot, dash, underscore"></label>
+        <label>Password <input id="nu-pw" type="password" autocomplete="new-password" minlength="8" required></label>
+        <label>Role
+          <select id="nu-role"><option value="user">User</option><option value="admin">Admin</option></select></label>
+        <label>Drive folder <input id="nu-folder" spellcheck="false" autocomplete="off" placeholder="Empty = whole Drive"></label>
+        <div class="row"><button class="primary" type="submit">Add user</button></div>
+      </form>
+      <p id="users-error" class="error" hidden></p>
+    </section>
+
     <section class="card" id="add-card">
       <h2>Add a download</h2>
       <form id="add-form">
@@ -110,7 +156,7 @@
       <p id="no-jobs" class="empty muted">No transfers yet.</p>
     </section>
 
-    <details class="card settings">
+    <details class="card settings" id="cookies-card" hidden>
       <summary>YouTube cookies</summary>
       <p class="muted">If YouTube says "Sign in to confirm you're not a bot", export a cookies.txt file from a
         browser where you're signed in to YouTube (with an extension such as "Get cookies.txt LOCALLY") and upload it here.
