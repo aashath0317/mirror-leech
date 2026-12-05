@@ -41,6 +41,8 @@ REMEMBER_TTL = 30 * 24 * 3600     # "Remember me" on
 MAX_BODY = 12 * 1024 * 1024
 LOGIN_WINDOW, LOGIN_MAX_FAILS = 15 * 60, 5
 IDLE_PROBE_TTL = 60 * 60     # drop links that were looked at but never queued
+MAX_PARALLEL = 20            # worker threads (idle ones only wait); Settings picks how many may run
+DEFAULT_PARALLEL = 3
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 PROBE_ID = re.compile(r"^(?:[0-9a-f]{16}|[0-9a-f]{40})$")
 MAX_COOKIES = 1024 * 1024
@@ -266,14 +268,15 @@ class Manager:
         self.wake = threading.Condition(self.lock)
         self.probes = {}     # id -> probe (a pasted link whose file list is being worked out or picked)
         self.jobs = []
-        self.current = None  # (job, task)
+        self.running = {}    # job id -> its task that is running now
         self.peer_cache = {}
         for d in (LOG_DIR, TORRENT_DIR, sources.TMP_DIR):
             os.makedirs(d, exist_ok=True)
         shutil.rmtree(sources.TMP_DIR, ignore_errors=True)   # leftovers from a crash
         os.makedirs(sources.TMP_DIR, exist_ok=True)
         self._load_jobs()
-        threading.Thread(target=self._worker, daemon=True).start()
+        for i in range(MAX_PARALLEL):
+            threading.Thread(target=self._worker, daemon=True, name=f"worker-{i}").start()
         threading.Thread(target=self._janitor, daemon=True).start()
 
     # persistence
@@ -518,8 +521,9 @@ class Manager:
                 self._save()
             elif j["status"] == "running":
                 j["cancel"] = True
-                if self.current and self.current[0] is j:
-                    self.current[1].abort()
+                tr = self.running.get(j["id"])
+                if tr is not None:
+                    tr.abort()
 
     def retry(self, jid, user):
         """Queue the unfinished files of a job again (it stays the original owner's job)."""
@@ -560,10 +564,28 @@ class Manager:
             self.jobs.remove(j)
             self._save()
 
+    def parallel(self):
+        try:
+            return max(1, min(MAX_PARALLEL, int(self.cfg.get("parallel", DEFAULT_PARALLEL))))
+        except (TypeError, ValueError):
+            return DEFAULT_PARALLEL
+
+    def _next_job(self):
+        """The oldest queued job that may start now, or None. Call with the lock held."""
+        active = [j for j in self.jobs if j["status"] == "running"]
+        if len(active) >= self.parallel():
+            return None
+        video_running = any(j["kind"] == "ytdlp" for j in active)
+        for j in self.jobs:
+            # Videos need temporary disk; one at a time keeps the free-space check honest.
+            if j["status"] == "queued" and not (j["kind"] == "ytdlp" and video_running):
+                return j
+        return None
+
     def _worker(self):
         while True:
             with self.lock:
-                job = next((j for j in self.jobs if j["status"] == "queued"), None)
+                job = self._next_job()
                 if job is None:
                     self.wake.wait(30)
                     continue
@@ -581,8 +603,9 @@ class Manager:
             with self.lock:
                 job["finished"] = time.time()
                 job.pop("cancel", None)
-                self.current = None
+                self.running.pop(job["id"], None)
                 self._save()
+                self.wake.notify_all()          # a slot is free
                 still_needed = any(j.get("probe") == job.get("probe") and j["status"] in ("queued", "running")
                                    for j in self.jobs)
                 if not still_needed:
@@ -677,7 +700,7 @@ class Manager:
                     tr = self._task(job, f, log_path, layout)
                     tr.host_ctx = job.setdefault("host_ctx", {})     # e.g. one GoFile folder per transfer
                     with self.lock:
-                        self.current = (job, tr)
+                        self.running[job["id"]] = tr
                     f["md5"] = tr.run()
                     if getattr(tr, "remote_path", None) and job["kind"] == "ytdlp":
                         f["remote"] = tr.remote_path.split(":", 1)[1]
@@ -704,7 +727,7 @@ class Manager:
                     f["length"] = tr.size
             f["finished"] = time.time()
             with self.lock:
-                self.current = None
+                self.running.pop(job["id"], None)
                 self._save()
         if job.get("cancel"):
             for f in job["files"]:
@@ -734,7 +757,6 @@ class Manager:
         """Jobs as the page sees them: admins get everyone's, users their own, with paths inside their folder."""
         user_root = "" if user is None or is_admin(user) else user.get("folder", "")
         with self.lock:
-            cur = self.current
             out = []
             for j in reversed(self.jobs):
                 if user is not None and not is_admin(user) and j.get("owner") != user["name"]:
@@ -751,8 +773,8 @@ class Manager:
                     d["dest"] = strip_root(d["dest"], root)
                     for f in d["files"]:
                         f["remote"] = strip_root(f["remote"], root)
-                if cur and cur[0] is j:
-                    tr = cur[1]
+                tr = self.running.get(j["id"])
+                if tr is not None:
                     for f in d["files"]:
                         if f["status"] == "running":
                             f["done"], f["repaired"], f["phase"] = tr.done, tr.repaired, tr.phase
@@ -943,7 +965,8 @@ class Handler(BaseHTTPRequestHandler):
         return {"google": {"client_id": g.get("client_id", ""), "has_secret": bool(g.get("client_secret")),
                            "redirect_uri": self.google_redirect_uri()},
                 "telegram": {"api_id": str(t.get("api_id", "")), "has_hash": bool(t.get("api_hash")),
-                             "has_token": bool(t.get("bot_token"))}}
+                             "has_token": bool(t.get("bot_token"))},
+                "parallel": self.server.manager.parallel(), "max_parallel": MAX_PARALLEL}
 
     def save_settings(self, data):
         users = self.server.users
@@ -966,7 +989,16 @@ class Handler(BaseHTTPRequestHandler):
             if data.get("telegram_bot_token"):
                 t["bot_token"] = str(data["telegram_bot_token"]).strip()
             cfg["telegram"] = t
+            if "parallel" in data:
+                try:
+                    n = int(data["parallel"])
+                except (TypeError, ValueError):
+                    raise engine.StreamError("Transfers at once must be a number.")
+                cfg["parallel"] = max(1, min(MAX_PARALLEL, n))
             users._save()
+        m = self.server.manager
+        with m.lock:
+            m.wake.notify_all()             # start queued jobs now if the limit went up
 
     def current_user(self):
         """The signed-in, enabled account for this request, or None."""

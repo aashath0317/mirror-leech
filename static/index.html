@@ -265,6 +265,13 @@
         <h2>Settings</h2>
       </div>
       <form id="settings-form" class="grid-form">
+        <h3 class="sub">Transfers</h3>
+        <label>Transfers at once
+          <input id="s-parallel" type="number" min="1" max="20" step="1" inputmode="numeric" required></label>
+        <p class="muted small-text">Any number from 1 to 20. More at once helps when single torrents or hosts are slow,
+          but each running transfer uses up to about 200 MB of memory (this server has about 7 GB), and they all share
+          the server's internet speed and Google's ~750 GB/day upload limit.
+          Video-site downloads still run one at a time because they need temporary disk space.</p>
         <h3 class="sub">Google sign-in (lets users connect their own Google Drive)</h3>
         <ol class="steps muted small-text">
           <li>In <b>Google Cloud Console → APIs &amp; Services → Credentials</b>, create an
