@@ -457,8 +457,10 @@ class Manager:
             dest = join_folder(user.get("folder", ""), safe_folder(dest))
         elif d["type"] in destinations.RCLONE_TYPES:
             dest = safe_folder(dest)
-            if d["type"] == "archive" and not dest:
-                raise engine.StreamError("Enter an Internet Archive item name (it becomes archive.org/details/<name>).")
+            if d["type"] == "archive":
+                if not dest:
+                    raise engine.StreamError("Enter an Internet Archive item name (it becomes archive.org/details/<name>).")
+                destinations.check_archive_item(dest)
         else:
             dest = ""                   # file hosts keep plain file names
             if d["type"] in ("buzzheavier", "telegram") and p["kind"] != "ytdlp" and \

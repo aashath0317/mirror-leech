@@ -20,6 +20,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import secrets
 import subprocess
 import threading
@@ -284,6 +285,24 @@ def _id_token_email(id_token):
         return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))).get("email")
     except (AttributeError, IndexError, ValueError):
         return None
+
+
+def check_archive_item(dest):
+    """Checks that the item (first folder of the path) is a valid, unused archive.org identifier.
+
+    Item names are global on archive.org, so a name like "Torrents" is almost always taken
+    by someone else, and the upload would fail only after streaming had started.
+    """
+    item = dest.split("/", 1)[0]
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{4,99}", item):
+        raise StreamError("Internet Archive item names are 5-100 characters: letters, numbers, dot, dash "
+                          "and underscore, starting with a letter or number.")
+    st, body = _http_json("https://archive.org/services/check_identifier.php?"
+                          + urllib.parse.urlencode({"output": "json", "identifier": item}))
+    if st == 200 and (body or {}).get("code") == "not_available":
+        raise StreamError(f'The item name "{item}" is already taken on archive.org (names are shared by '
+                          "everyone there). Use a new, unique name.")
+    return dest
 
 
 def _basic(key):

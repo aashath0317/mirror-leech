@@ -241,6 +241,7 @@ function openPicker(m) {
   $("tfile-name").textContent = "";
   show($("pick-error"));
   $("browser").hidden = true;
+  state.archiveFor = null;          // a new transfer needs a new Internet Archive item name
   fillTargets();
   $("pick-card").hidden = false;
   renderFiles();
@@ -824,21 +825,31 @@ function fillTargets() {
 
 function targetChanged() {
   const d = currentTarget();
+  const archive = d !== null && d.type === "archive";
   $("browser").hidden = true;
   $("folder-box").hidden = d !== null && !d.folders;
   $("browse").hidden = d !== null && !d.browse;
+  // Item names are shared by everyone on archive.org, so Internet Archive always starts from a fresh
+  // name; the folder typed for the other destinations is kept and put back when switching away.
+  if (archive && state.archiveFor !== d.id) {
+    if (state.keptDest === undefined) state.keptDest = $("dest").value;
+    $("dest").value = `drivestream-${state.me.user}-${Date.now().toString(36)}`.replace(/[^A-Za-z0-9_-]/g, "-");
+  } else if (!archive && state.keptDest !== undefined) {
+    $("dest").value = state.keptDest;
+    state.keptDest = undefined;
+  }
+  state.archiveFor = archive ? d.id : null;
   if (!d) {
     $("dest-label").textContent = "Google Drive folder";
     $("dest-hint").textContent = "Folders that don't exist yet are created.";
-  } else if (d.type === "archive") {
+  } else if (archive) {
     $("dest-label").textContent = "Internet Archive item name";
-    $("dest-hint").textContent = "Becomes archive.org/details/<name>. Use a new, unique name (letters, numbers, - and _).";
-    if (!/^[A-Za-z0-9_-]{5,}$/.test($("dest").value)) $("dest").value = `drivestream-${Math.random().toString(36).slice(2, 10)}`;
+    $("dest-hint").textContent = "Becomes archive.org/details/<name>. It must be unused on all of archive.org.";
   } else {
     $("dest-label").textContent = `Folder in ${d.label}`;
     $("dest-hint").textContent = "Folders that don't exist yet are created.";
   }
-  if ($("start")) $("start").textContent = d && !d.folders ? `Upload to ${d.type_label}` : "Start transfer";
+  $("start").textContent = d && !d.folders ? `Upload to ${d.type_label}` : "Start transfer";
 }
 
 $("target").addEventListener("change", targetChanged);
