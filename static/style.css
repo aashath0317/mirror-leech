@@ -412,3 +412,29 @@ main.content { width: 100%; max-width: 1280px; margin: 0; padding: 22px 28px 56p
   .quick-row { flex-direction: column; }
 }
 @media (prefers-reduced-motion: reduce) { .side { transition: none; } }
+
+/* download button under finished transfers */
+.job-foot {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding-top: 12px; border-top: 1px solid var(--line);
+}
+.dl-info { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.dl-host { font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }
+.dl-btn {
+  display: inline-flex; align-items: center; gap: 9px; margin-left: auto;
+  padding: 10px 20px 10px 14px; border-radius: 10px; border: 0;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--ok) 88%, white), var(--ok));
+  color: #fff; font-weight: 650; font-size: 15px; white-space: nowrap; cursor: pointer;
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--ok) 35%, transparent);
+  transition: transform .12s ease, box-shadow .12s ease, filter .12s ease;
+}
+.dl-btn:hover { text-decoration: none; filter: brightness(1.06); transform: translateY(-1px);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--ok) 40%, transparent); }
+.dl-btn:active { transform: none; }
+.dl-btn:focus-visible { outline: 3px solid color-mix(in srgb, var(--ok) 45%, transparent); outline-offset: 2px; }
+.dl-icon { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px;
+  background: rgba(255, 255, 255, .2); }
+.dl-icon .ico { width: 16px; height: 16px; stroke-width: 2.2; }
+@media (prefers-color-scheme: dark) { .dl-btn { color: #06240f; } .dl-icon { background: rgba(0, 0, 0, .12); } }
+@media (max-width: 560px) { .dl-btn { width: 100%; justify-content: center; } }
+@media (prefers-reduced-motion: reduce) { .dl-btn { transition: none; } .dl-btn:hover { transform: none; } }

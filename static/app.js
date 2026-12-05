@@ -414,14 +414,6 @@ function renderJob(j) {
     actions.append(el("button", { type: "button", class: "small danger", text: j.cancelling ? "Cancelling…" : "Cancel",
       disabled: j.cancelling, onclick: () => jobAction("cancel", j.id) }));
   } else {
-    const urls = [...new Set(j.files.map((f) => f.url).filter(Boolean))];
-    if (urls.length === 1) {
-      actions.append(el("a", { href: urls[0], target: "_blank", rel: "noopener noreferrer",
-        class: "button small primary", text: "Download" }));
-    } else if (urls.length > 1) {
-      actions.append(el("button", { type: "button", class: "small primary", text: `Downloads (${urls.length})`,
-        onclick: () => { state.open.add(j.id); renderTransfers(); renderDashboard(); } }));
-    }
     if (j.status !== "done") actions.append(el("button", { type: "button", class: "small", text: "Retry",
       onclick: () => jobAction("retry", j.id) }));
     actions.append(el("button", { type: "button", class: "small ghost", text: "Remove",
@@ -447,6 +439,7 @@ function renderJob(j) {
       f.error ? el("span", { class: "ferr", text: f.error }) : null))));
 
   const fill = el("span");
+  const foot = downloadFoot(j);
   fill.style.width = `${pct.toFixed(2)}%`;   // via CSSOM: the CSP forbids style="" attributes
 
   return el("article", { class: "card job" },
@@ -459,7 +452,36 @@ function renderJob(j) {
     el("div", { class: `bar ${j.status}` }, fill),
     stats,
     j.error ? el("p", { class: "error", text: j.error }) : null,
-    det);
+    det,
+    foot);
+}
+
+const DL_ICON = '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>';
+
+function hostName(url) {
+  try { return new URL(url).hostname.replace(/^www\./, ""); } catch (e) { return ""; }
+}
+
+// The big Download button under a finished transfer: one link opens it, several open the file list.
+function downloadFoot(j) {
+  if (["queued", "running"].includes(j.status)) return null;
+  const urls = [...new Set(j.files.map((f) => f.url).filter(Boolean))];
+  if (!urls.length) return null;
+  const icon = el("span", { class: "dl-icon" });
+  icon.innerHTML = `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${DL_ICON}</svg>`;
+  const btn = urls.length === 1
+    ? el("a", { href: urls[0], target: "_blank", rel: "noopener noreferrer", class: "dl-btn" }, icon, "Download")
+    : el("button", { type: "button", class: "dl-btn", onclick: () => {
+        state.open.add(j.id); renderTransfers(); renderDashboard();
+      } }, icon, `Download ${urls.length} files`);
+  const hosts = [...new Set(urls.map(hostName).filter(Boolean))];
+  const pending = j.target_type === "archive"
+    ? "archive.org can take a few hours to process new uploads before the link works" : "";
+  return el("div", { class: "job-foot" },
+    el("div", { class: "dl-info" },
+      el("span", { class: "dl-host", text: hosts.join(", ") }),
+      pending ? el("span", { class: "muted small-text", text: pending }) : null),
+    btn);
 }
 
 async function jobAction(action, id) {
