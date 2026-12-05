@@ -242,6 +242,12 @@ def strip_root(path, root):
     return path[len(root) + 1:] if path.startswith(root + "/") else path
 
 
+def archive_link(path):
+    """Direct download link for a file uploaded to Internet Archive (path is "<item>/<file path>")."""
+    item, _, rest = path.partition("/")
+    return f"https://archive.org/download/{urllib.parse.quote(item)}/{urllib.parse.quote(rest)}"
+
+
 def is_admin(user):
     return user["role"] == "admin"
 
@@ -614,6 +620,18 @@ class Manager:
             return sources.RcloneTask(log_path, d["src"], f["length"], remote + f["remote"])
         raise engine.StreamError(f"Unknown source type {kind}.")
 
+    def _file_link(self, job, f):
+        """A link for a finished file when the upload itself didn't give one (Drive, Internet Archive)."""
+        t = job.get("target_type")
+        if t == "archive":
+            return archive_link(f["remote"])
+        if t in (None, "gdrive"):
+            fid = engine.drive_file_id(self._remote(job) + f["remote"])
+            return f"https://drive.google.com/file/d/{fid}/view" if fid else None
+        if t == "mega":
+            return engine.share_link(self._remote(job) + f["remote"])
+        return None
+
     def _refresh_url(self, job, f):
         """Hoster links often expire: resolve the page again and pick up this file's new link."""
         if job["kind"] != "url" or job.get("mode") == "direct" or not sources.hoster_supports(job["link"] or ""):
@@ -661,10 +679,10 @@ class Manager:
                     with self.lock:
                         self.current = (job, tr)
                     f["md5"] = tr.run()
-                    f["url"] = getattr(tr, "result_url", None)
                     if getattr(tr, "remote_path", None) and job["kind"] == "ytdlp":
                         f["remote"] = tr.remote_path.split(":", 1)[1]
                         f["length"] = tr.size
+                    f["url"] = getattr(tr, "result_url", None) or self._file_link(job, f)
                     f["status"] = "done"
                 except engine.Cancelled:
                     f["status"] = "cancelled"
@@ -724,6 +742,11 @@ class Manager:
                 d = {k: v for k, v in j.items() if k not in ("link", "cancel", "probe", "host_ctx")}
                 d["files"] = [{k: v for k, v in f.items() if k not in ("data", "remote_dir")} for f in j["files"]]
                 root = "" if j.get("target") else user_root
+                for f in d["files"]:
+                    if f["status"] == "done" and not f.get("url") and j.get("target_type") == "archive":
+                        f["url"] = archive_link(f["remote"])      # uploads from before links were saved
+                    if not j.get("target") and user is not None and not is_admin(user):
+                        f.pop("url", None)      # the server's Drive only opens for its owner
                 if root:
                     d["dest"] = strip_root(d["dest"], root)
                     for f in d["files"]:

@@ -316,6 +316,26 @@ def drive_md5(remote_path):
         return None
 
 
+def drive_file_id(remote_path):
+    """Google Drive's ID for an uploaded file (for an "open in Drive" link), or None."""
+    try:
+        out = subprocess.run(["rclone", "lsjson", "--stat", "--no-modtime", remote_path],
+                             capture_output=True, text=True, timeout=120)
+        return json.loads(out.stdout).get("ID")
+    except (OSError, ValueError, subprocess.TimeoutExpired, AttributeError):
+        return None
+
+
+def share_link(remote_path):
+    """A shareable download link made by the storage itself (`rclone link`), or None."""
+    try:
+        out = subprocess.run(["rclone", "link", remote_path], capture_output=True, text=True, timeout=120)
+        url = out.stdout.strip()
+        return url if out.returncode == 0 and url.startswith("http") else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
 def list_dirs(remote, path):
     target = remote + path.strip("/")
     out = subprocess.run(["rclone", "lsjson", "--dirs-only", "--no-modtime", target],

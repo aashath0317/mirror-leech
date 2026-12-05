@@ -414,6 +414,14 @@ function renderJob(j) {
     actions.append(el("button", { type: "button", class: "small danger", text: j.cancelling ? "Cancelling…" : "Cancel",
       disabled: j.cancelling, onclick: () => jobAction("cancel", j.id) }));
   } else {
+    const urls = [...new Set(j.files.map((f) => f.url).filter(Boolean))];
+    if (urls.length === 1) {
+      actions.append(el("a", { href: urls[0], target: "_blank", rel: "noopener noreferrer",
+        class: "button small primary", text: "Download" }));
+    } else if (urls.length > 1) {
+      actions.append(el("button", { type: "button", class: "small primary", text: `Downloads (${urls.length})`,
+        onclick: () => { state.open.add(j.id); renderTransfers(); renderDashboard(); } }));
+    }
     if (j.status !== "done") actions.append(el("button", { type: "button", class: "small", text: "Retry",
       onclick: () => jobAction("retry", j.id) }));
     actions.append(el("button", { type: "button", class: "small ghost", text: "Remove",
@@ -435,7 +443,7 @@ function renderJob(j) {
     el("div", { class: "flist" }, j.files.map((f) => el("div", { class: "frow" },
       el("span", { class: "fpath", text: f.remote }),
       el("span", { class: "fstate" }, fileState(f), f.url ? el("a", { href: f.url, target: "_blank", rel: "noopener noreferrer",
-        class: "flink", text: "Open" }) : null),
+        class: "flink", text: "Download" }) : null),
       f.error ? el("span", { class: "ferr", text: f.error }) : null))));
 
   const fill = el("span");
@@ -446,8 +454,7 @@ function renderJob(j) {
       el("div", { class: "job-title" },
         el("h3", {}, el("span", { class: "kind", text: KIND[j.kind || "torrent"] || j.kind }), j.name, " ", el("span", { class: `pill ${j.status}`, text: status === "cancelling" ? "Cancelling" : LABEL[j.status] || j.status })),
         el("div", { class: "muted", text: `→ ${j.target_label ? j.target_label + (j.dest ? ` / ${j.dest}` : "") : (j.dest || rootLabel())}`
-          + (isAdmin() && j.owner ? ` · by ${j.owner}` : "") }),
-        jobLinks(j)),
+          + (isAdmin() && j.owner ? ` · by ${j.owner}` : "") })),
       actions),
     el("div", { class: `bar ${j.status}` }, fill),
     stats,
@@ -853,13 +860,6 @@ function targetChanged() {
 }
 
 $("target").addEventListener("change", targetChanged);
-
-function jobLinks(j) {
-  const urls = [...new Set(j.files.map((f) => f.url).filter(Boolean))];
-  if (urls.length !== 1) return null;            // several links are listed per file instead
-  return el("div", { class: "joblink" }, el("a", { href: urls[0], target: "_blank", rel: "noopener noreferrer",
-    text: "Open download link ↗" }));
-}
 
 // ------------------------------------------------------------------ settings
 

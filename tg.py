@@ -46,6 +46,7 @@ class _Bot:
             self.app = Client("drivestream-bot", api_id=int(api_id), api_hash=api_hash, bot_token=bot_token,
                               workdir=STATE, no_updates=True, sleep_threshold=600)
             await self.app.start()
+            self.username = (await self.app.get_me()).username
         self.call(start, 120)
 
     @staticmethod
@@ -250,7 +251,11 @@ class TelegramUpload:
         self.task.phase = "posting to Telegram"
         self._post()
         self.task.untrack(self)
-        self.task.result_url = next((x for x in self.links if x), None)
+        from pyrogram.enums import ChatType
+        url = next((x for x in self.links if x), None)
+        if url is None and self.chat.type == ChatType.PRIVATE:
+            url = f"https://t.me/{self.bot.username}"     # private chats have no message links: open the bot's chat
+        self.task.result_url = url
         return self.md5.hexdigest()
 
     def abort(self):
